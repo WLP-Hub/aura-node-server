@@ -6,7 +6,7 @@ import { buildZipBuffer } from '../src/services/zip.mjs';
 import { checkSpamContent, COMPOSE_TEMPLATES } from '../src/services/v29.mjs';
 import { computeLineDiff, buildSearchSnippet } from '../src/services/v30.mjs';
 import { estimateTokens } from '../src/services/ai.mjs';
-import { calcPercentiles, DOCKER_EXIT_CODES, HTTP_STATUS_HINTS } from '../src/services/aiAgent.mjs';
+import { calcPercentiles, DOCKER_EXIT_CODES, enhancePromptOffline, HTTP_STATUS_HINTS } from '../src/services/aiAgent.mjs';
 
 test('importRules: maps 0/1/2/3+ directory depths accurately', () => {
   const flat = resolveFolderRule('笔记.md', {}, { stripRootFolder: false, autoCreateBoth: true });
@@ -75,4 +75,12 @@ test('aiAgent V3: calcPercentiles, Docker exit codes, and HTTP status hints', ()
   assert.equal(p.p99, 1000);
   assert.ok(DOCKER_EXIT_CODES[137].includes('OOM'));
   assert.ok(HTTP_STATUS_HINTS[502].includes('反向代理'));
+});
+
+test('aiAgent V3.2: enhancePromptOffline produces structured Markdown prompt', () => {
+  const out = enhancePromptOffline('排查 Linux CPU 飙高', 'ops');
+  assert.ok(out.includes('角色设定'));
+  assert.ok(out.includes('排查 Linux CPU 飙高'));
+  assert.ok(out.includes('执行约束'));
+  assert.ok(out.includes('输出格式'));
 });

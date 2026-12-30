@@ -1316,6 +1316,7 @@
             </div>
             <div style="display:flex;gap:6px;">
               <button type="button" class="btn small" id="bs-term-ai">🤖 AI 解读</button>
+              <button type="button" class="btn small" id="bs-term-rec">🎬 录像回放</button>
               <button type="button" class="btn small" id="bs-term-clear">清屏</button>
               <button type="button" class="btn small" id="bs-term-dl">导出</button>
               <button type="button" class="btn small" id="bs-term-copy">复制</button>
@@ -1413,6 +1414,35 @@
       document.getElementById('bs-term-clear').onclick = () => { termOut.textContent = ''; };
       document.getElementById('bs-term-copy').onclick = () => window.auraCopy(termOut.textContent, '已复制终端输出 ✓');
       document.getElementById('bs-term-ai').onclick = () => openAiModal(`WebSSH 输出解读`, `请解释以下服务器（${ipIn.value}）终端输出含义，并给出下一步排查建议：\n\n${termOut.textContent.slice(-2500)}`);
+    document.getElementById('bs-term-rec').onclick = async () => {
+      const { recordings } = await api('/api/admin/bastion/recordings');
+      const old = document.getElementById('aura-rec-modal');
+      if (old) old.remove();
+      const modal = document.createElement('div');
+      modal.id = 'aura-rec-modal';
+      modal.className = 'search-modal';
+      modal.innerHTML = `
+        <div class="search-dialog card" style="max-width:860px;width:94vw;text-align:left;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+            <strong class="small">🎬 WebSSH 命令录像回放（最近 ${(recordings || []).length} 条）</strong>
+            <button type="button" class="btn small" id="rec-close">关闭</button>
+          </div>
+          <div class="fixed-scroll-lg" style="display:grid;gap:10px;">
+            ${(recordings || []).map((r) => `
+              <div style="border:1px solid var(--border);border-radius:10px;padding:10px;background:rgba(15,23,42,.04);">
+                <div class="small" style="display:flex;justify-content:space-between;gap:8px;margin-bottom:6px;flex-wrap:wrap;">
+                  <span><strong>${esc(r.operator)}</strong> @ <code>${esc(r.host_label)}</code></span>
+                  <span class="muted">${esc(String(r.created_at || '').slice(0, 19).replace('T', ' '))} · exit=${r.exit_code}</span>
+                </div>
+                <div class="mono small" style="color:var(--accent);margin-bottom:4px;">$ ${esc(r.command)}</div>
+                <pre class="mono" style="margin:0;padding:8px;border-radius:8px;background:#0f172a;color:#e2e8f0;font-size:11.5px;max-height:180px;overflow:auto;">${esc(r.output || '(无输出)')}</pre>
+              </div>`).join('') || '<p class="muted small">暂无 WebSSH 录像记录，执行命令后将自动落库。</p>'}
+          </div>
+        </div>`;
+      document.body.appendChild(modal);
+      modal.onclick = (e) => { if (e.target === modal) modal.remove(); };
+      document.getElementById('rec-close').onclick = () => modal.remove();
+    };
       document.getElementById('bs-term-dl').onclick = () => {
         const blob = new Blob([termOut.textContent], { type: 'text/plain;charset=utf-8' });
         const u = URL.createObjectURL(blob);
@@ -2734,6 +2764,7 @@
             </div>
             <footer class="ai-webui-composer">
               <textarea id="aiw-input" rows="2" placeholder="输入问题或运维指令（Enter 发送，Shift + Enter 换行）…"></textarea>
+              <button type="button" class="btn small" id="aiw-opt" style="height:48px;padding:0 12px;" title="使用 AI 自动优化输入框里的提示词">✨ 优化提示词</button>
               <button type="button" class="btn btn-primary" id="aiw-send" style="height:48px;padding:0 20px;">发送</button>
             </footer>
           </section>
@@ -2832,6 +2863,26 @@
         renderView();
       };
       document.getElementById('aiw-send').onclick = () => doSend();
+      document.getElementById('aiw-opt').onclick = async () => {
+        const inp = document.getElementById('aiw-input');
+        const btn = document.getElementById('aiw-opt');
+        const raw = inp.value.trim();
+        if (!raw) { toast('请先输入一段需求或问题再优化', 'err'); return; }
+        btn.disabled = true; btn.textContent = '优化中…';
+        try {
+          const r = await api('/api/admin/ai/optimize-prompt', {
+            method: 'POST',
+            body: JSON.stringify({ prompt: raw, scene: 'ops' }),
+          });
+          inp.value = r.optimized || raw;
+          inp.rows = 5;
+          toast(r.mode === 'llm' ? `已由 ${r.model} 优化提示词 ✓` : '已由离线结构化增强器优化提示词 ✓', 'ok');
+        } catch (err) {
+          toast(`优化失败：${err.message}`, 'err');
+        } finally {
+          btn.disabled = false; btn.textContent = '✨ 优化提示词';
+        }
+      };
       document.getElementById('aiw-input').onkeydown = (e) => {
         if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); doSend(); }
       };
@@ -2947,6 +2998,7 @@
           <button class="btn small" data-diag="access">分析访问日志</button>
           <button class="btn small" data-diag="audit">归因操作审计</button>
           <button class="btn small" id="btn-gen-report">生成并保存巡检日报</button>
+          <button class="btn small" id="btn-ai-opt-modal">✨ 提示词优化器</button>
           <button class="btn small" id="btn-ai-test">测试模型连通性</button>
         </div>
       </div>
@@ -3063,6 +3115,46 @@
     document.getElementById('btn-ai-test').onclick = async () => {
       const r = await api('/api/admin/ai/test', { method: 'POST' });
       toast(r.message || r.reply || '连接成功', 'ok');
+    };
+    document.getElementById('btn-ai-opt-modal').onclick = () => {
+      const old = document.getElementById('aura-popt-modal');
+      if (old) old.remove();
+      const modal = document.createElement('div');
+      modal.id = 'aura-popt-modal';
+      modal.className = 'search-modal';
+      modal.innerHTML = `
+        <div class="search-dialog card" style="max-width:760px;width:94vw;text-align:left;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+            <strong class="small">✨ AI 提示词优化器（在线模型 + 离线结构化增强双模）</strong>
+            <button type="button" class="btn small" id="po-close">关闭</button>
+          </div>
+          <div style="display:flex;gap:8px;margin-bottom:8px;flex-wrap:wrap;align-items:center;">
+            <select id="po-scene" style="width:auto;">
+              <option value="ops">SRE 运维排查</option>
+              <option value="script">自动化脚本</option>
+              <option value="code">软件开发</option>
+              <option value="writing">技术写作</option>
+            </select>
+            <button type="button" class="btn btn-primary small" id="po-run">一键优化</button>
+            <button type="button" class="btn small" id="po-copy">复制结果</button>
+          </div>
+          <textarea id="po-in" rows="3" placeholder="输入简短原始需求，例如：帮我排查 Linux 服务器 CPU 飙高原因…" style="margin-bottom:10px;"></textarea>
+          <div id="po-out" class="md-render prose fixed-scroll-md" style="min-height:140px;">点击「一键优化」生成结构化高质量提示词…</div>
+        </div>`;
+      document.body.appendChild(modal);
+      modal.onclick = (e) => { if (e.target === modal) modal.remove(); };
+      document.getElementById('po-close').onclick = () => modal.remove();
+      let lastText = '';
+      document.getElementById('po-copy').onclick = () => window.auraCopy(lastText, '已复制优化后的提示词 ✓');
+      document.getElementById('po-run').onclick = async () => {
+        const prompt = document.getElementById('po-in').value.trim();
+        const scene = document.getElementById('po-scene').value;
+        if (!prompt) { toast('请先输入原始需求', 'err'); return; }
+        const r = await api('/api/admin/ai/optimize-prompt', { method: 'POST', body: JSON.stringify({ prompt, scene }) });
+        lastText = r.optimized || '';
+        document.getElementById('po-out').innerHTML = window.auraRenderMd ? window.auraRenderMd(lastText) : esc(lastText);
+        toast(r.mode === 'llm' ? `已由 ${r.model} 优化完成 ✓` : '已由离线结构化增强器优化 ✓', 'ok');
+      };
     };
     const v29Btn = document.getElementById('btn-v29-hub');
     if (v29Btn) v29Btn.onclick = async () => {

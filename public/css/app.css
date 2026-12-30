@@ -1496,3 +1496,18 @@ label:has(> input[type="radio"]) {
     max-height: none;
   }
 }
+
+/* V3.2.0 深色模式细节对比度打磨 */
+:root[data-theme="dark"] input,
+:root[data-theme="dark"] select,
+:root[data-theme="dark"] textarea {
+  background: #0f172a;
+  color: #f1f5ff;
+  border-color: #2e3d69;
+}
+:root[data-theme="dark"] #admin-app table thead tr {
+  border-bottom-color: #2e3d69;
+}
+:root[data-theme="dark"] .admin-nav-group-btn:hover {
+  background: rgba(129, 108, 248, 0.16);
+}

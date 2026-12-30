@@ -985,3 +985,32 @@ export async function runAIOpsAgent(message, history = []) {
     return fallback;
   }
 }
+
+/**
+ * AI 提示词优化引擎（离线结构化增强器，零依赖，在线 LLM 异常/未配置时兜底）
+ */
+export function enhancePromptOffline(rawPrompt = '', scene = 'ops') {
+  const goal = String(rawPrompt || '').trim();
+  const sceneMap = {
+    ops: { role: '资深 SRE 与 Linux 架构师', out: 'Markdown 排查步骤、可执行命令、风险提示与回滚方案' },
+    code: { role: '全栈高级开发工程师', out: '完整可运行代码、关键注释、错误处理与验证方法' },
+    writing: { role: '资深技术专栏主编', out: '结构清晰的技术博客大纲/正文、案例与总结' },
+    script: { role: '自动化运维脚本专家', out: '带 set -Eeuo pipefail 与中文注释的可直接运行脚本' },
+  };
+  const cfg = sceneMap[scene] || sceneMap.ops;
+  return [
+    `## 角色设定`,
+    `你是${cfg.role}，熟悉生产环境稳定性、安全与性能最佳实践。`,
+    ``,
+    `## 核心需求`,
+    goal || '请结合当前系统状态给出排查与优化建议。',
+    ``,
+    `## 执行约束`,
+    `- 优先给出安全、可灰度、可回滚的方案，涉及高危命令必须明确标注风险。`,
+    `- 不臆造不存在的日志、指标或配置；信息不足时先列出需要采集的命令。`,
+    `- 内容保持简洁精炼、直奔主题，避免空话套话。`,
+    ``,
+    `## 输出格式`,
+    `使用清晰的分段 Markdown 输出：${cfg.out}。`,
+  ].join('\n');
+}

@@ -42,7 +42,7 @@ import {
 import { extractSummary, parseFrontmatter, renderMarkdown } from './markdown.mjs';
 import { getSystemStatus, markRequest } from './services/monitor.mjs';
 import { AI_PRESETS, callLLM, collectOpsContext, getAiTokenStats, hasLiveLLM, runKnowledgeQA, runOpsDiagnosis } from './services/ai.mjs';
-import { AI_TOOL_DEFS, executeAiTool, getAutonomyMode, runAIOpsAgent } from './services/aiAgent.mjs';
+import { AI_TOOL_DEFS, enhancePromptOffline, executeAiTool, getAutonomyMode, runAIOpsAgent } from './services/aiAgent.mjs';
 import { IGNORE_IMPORT_DIRS, fallbackClassifyPost, resolveFolderRule } from './services/importRules.mjs';
 import { COMPOSE_TEMPLATES, checkSpamContent, checkSslCert, generatePostQuiz, getWeeklyTrendReport } from './services/v29.mjs';
 import { buildSearchSnippet, computeLineDiff } from './services/v30.mjs';
@@ -1243,6 +1243,19 @@ async function handleRequest(req, res) {
     if (pathname.startsWith('/api/admin/') || pathname === '/api/auth/password') {
       const user = requireAuth(req, res);
       if (!user) return finishLog();
+
+      // RBAC 写操作守卫：viewer 仅允许只读浏览与 AI 对话/提示词优化
+      const userRole = String(user.role || 'admin');
+      const isWrite = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method);
+      const isSafeAiPost = pathname === '/api/admin/ai/chat' || pathname === '/api/admin/ai/optimize-prompt' || pathname === '/api/admin/ai/diagnose';
+      if (isWrite && userRole === 'viewer' && !isSafeAiPost) {
+        bytesSent = sendJson(res, 403, { error: '只读角色（viewer）无权执行写入或变更操作' });
+        return finishLog();
+      }
+      if (isWrite && userRole === 'editor' && (pathname.startsWith('/api/admin/bastion') || pathname.startsWith('/api/admin/containers') || pathname.startsWith('/api/admin/users') || pathname.startsWith('/api/admin/api-keys'))) {
+        bytesSent = sendJson(res, 403, { error: '编辑角色（editor）无权操作堡垒机、容器或系统权限' });
+        return finishLog();
+      }
 
       if (method === 'POST' && pathname === '/api/auth/password') {
         const body = await readJsonBody(req);
@@ -3324,6 +3337,32 @@ async function handleRequest(req, res) {
         const report = await generateAndSaveReport(body.reportType || 'manual', Boolean(body.notify));
         recordAuditLog({ operator: user.username, module: 'ai_ops', action: 'generate_report', detail: { id: report.id }, ip });
         bytesSent = sendJson(res, 201, { ok: true, report });
+        return finishLog();
+      }
+
+      // AI 提示词优化接口（在线 LLM 优先 + 离线结构化增强器兜底）
+      if (method === 'POST' && pathname === '/api/admin/ai/optimize-prompt') {
+        const body = await readJsonBody(req);
+        const prompt = String(body.prompt || '').trim().slice(0, 2000);
+        const scene = ['ops', 'code', 'writing', 'script'].includes(body.scene) ? body.scene : 'ops';
+        if (!prompt) {
+          bytesSent = sendJson(res, 400, { error: '请输入待优化的原始提示词' });
+          return finishLog();
+        }
+        if (hasLiveLLM()) {
+          try {
+            const instruction = `请把下面用户的简短需求改写成高质量、结构清晰、可直接发给大模型的中文提示词（场景：${scene}）。要求包含：角色设定、核心需求、约束条件、输出格式。只输出优化后的提示词本身：\n\n${prompt}`;
+            const r = await callLLM(instruction, '只输出优化后的提示词 Markdown 正文。', [], 'prompt_optimize');
+            bytesSent = sendJson(res, 200, { ok: true, mode: 'llm', model: r.model, optimized: r.content });
+            return finishLog();
+          } catch {}
+        }
+        bytesSent = sendJson(res, 200, {
+          ok: true,
+          mode: 'offline',
+          model: 'aura-prompt-enhancer-v1',
+          optimized: enhancePromptOffline(prompt, scene),
+        });
         return finishLog();
       }
 

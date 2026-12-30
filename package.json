@@ -1,6 +1,6 @@
 {
   "name": "aura-node-server",
-  "version": "3.1.0",
+  "version": "3.2.0",
   "private": true,
   "type": "module",
   "description": "AURA NODE 全栈服务端门户：CSDN+Hexo 融合博客、SQLite WAL 持久化、详细访问/操作日志、AI 智能运维副驾驶、双模式自愈部署",
