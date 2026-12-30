@@ -53,3 +53,4 @@
 6. **路径防穿越（`safeJoin`）**：所有静态资源、上传图片、备份下载与孤儿清理操作均经 `path.resolve` 前缀断言。
 7. **HTTP 局域网兼容复制（`window.auraCopy`）**：在 `https`/`localhost` 优先使用 `navigator.clipboard`，在 `http://<IP>` 非安全上下文下自动降级为隐藏 `textarea` + `document.execCommand('copy')`，保证全站复制按钮在所有环境可用。
 8. **详细结构化访问日志（对齐 Nginx JSON / OpenTelemetry 语义）**：`access_logs` 自动平滑迁移并采集 `request_id`（同步写入响应头 `X-Request-Id`）、`host`、`protocol`、`ip`、`xff`、`method`、`path`、`query`、`url`、`status`、`bytes`、`latency_ms`、`content_type`、`referer`、`accept_lang`、`browser`、`os`、`client_type`、`ua`；后台支持查看完整 JSON 详情并导出 CSV/JSON。
+9. **统一美观中文错误页（`renderErrorPage`）**：HTML `403`、`404`、`500` 页面统一使用品牌极光动效图标、渐变大号状态码、快捷导航与 `Request ID` 追踪显示。

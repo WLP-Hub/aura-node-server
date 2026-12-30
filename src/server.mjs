@@ -52,6 +52,7 @@ import {
   renderAdminPage,
   renderArchivePage,
   renderCustomPage,
+  renderErrorPage,
   renderGuestbookPage,
   renderHomePage,
   renderLayout,
@@ -409,7 +410,21 @@ async function handleRequest(req, res) {
     // 2. IP 封禁拦截
     const blocked = isIpBlocked(ip);
     if (blocked && !pathname.startsWith('/favicon') && pathname !== '/api/health') {
-      bytesSent = sendJson(res, 403, { error: '您的 IP 已被临时限制访问', reason: blocked.reason || '安全策略拦截' });
+      if (pathname.startsWith('/api/')) {
+        bytesSent = sendJson(res, 403, { error: '您的 IP 已被临时限制访问', reason: blocked.reason || '安全策略拦截', requestId });
+      } else {
+        bytesSent = sendHtml(
+          res,
+          403,
+          renderErrorPage({
+            settings: getSettingsMap(),
+            status: 403,
+            message: blocked.reason ? `拦截原因：${blocked.reason}` : '',
+            reqPath: pathname,
+            requestId,
+          })
+        );
+      }
       return finishLog();
     }
 
@@ -568,10 +583,12 @@ async function handleRequest(req, res) {
         bytesSent = sendHtml(
           res,
           404,
-          renderLayout({
-            title: '文章未找到',
+          renderErrorPage({
             settings,
-            bodyHtml: '<div class="card" style="text-align:center;padding:48px 20px;"><h1>404</h1><p class="muted">文章不存在或尚未发布。</p><a class="btn btn-primary" href="/">返回首页</a></div>',
+            status: 404,
+            message: '你要找的文章不存在、已下线或尚未到定时发布时间。',
+            reqPath: pathname,
+            requestId,
           })
         );
         return finishLog();
@@ -2089,11 +2106,7 @@ async function handleRequest(req, res) {
       bytesSent = sendHtml(
         res,
         404,
-        renderLayout({
-          title: '页面未找到',
-          settings,
-          bodyHtml: '<div class="card" style="text-align:center;padding:56px 20px;"><h1>404</h1><p class="muted">你访问的页面不存在。</p><a class="btn btn-primary" href="/">返回首页</a></div>',
-        })
+        renderErrorPage({ settings, status: 404, reqPath: pathname, requestId })
       );
     }
     return finishLog();
@@ -2101,7 +2114,11 @@ async function handleRequest(req, res) {
     const code = Number(err.status) || 500;
     console.error(`[server] ${method} ${pathname} 异常:`, err);
     if (!res.headersSent) {
-      bytesSent = sendJson(res, code, { error: code >= 500 ? '服务器内部错误' : err.message });
+      if (pathname.startsWith('/api/')) {
+        bytesSent = sendJson(res, code, { error: code >= 500 ? '服务器内部错误' : err.message, requestId });
+      } else {
+        bytesSent = sendHtml(res, code, renderErrorPage({ settings: getSettingsMap(), status: code >= 500 ? 500 : code, message: code >= 500 ? '' : err.message, reqPath: pathname, requestId }));
+      }
     }
     return finishLog();
   }

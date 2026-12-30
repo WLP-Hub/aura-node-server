@@ -959,6 +959,55 @@ export function renderNavPage({ settings, bookmarks = [], publicHost = '' }) {
   return renderLayout({ title: '运维导航', settings, activeNav: '/nav/', bodyHtml, extraScript });
 }
 
+/** 统一美观中文错误页（支持 403 / 404 / 500） */
+export function renderErrorPage({ settings = {}, status = 404, title = '', message = '', reqPath = '', requestId = '' }) {
+  const presets = {
+    403: {
+      heading: '访问被限制',
+      desc: '你的 IP 当前已被安全策略临时限制访问，如有误拦请联系管理员在后台解封。',
+      accent: '#f59e0b',
+      icon: '🛡️',
+    },
+    404: {
+      heading: '页面走丢了',
+      desc: '你访问的页面或文章不存在、已被移动，或尚未公开发布。',
+      accent: '#7680f9',
+      icon: '🧭',
+    },
+    500: {
+      heading: '服务暂时开小差了',
+      desc: '服务端处理本次请求时遇到了异常，已记录详细日志，请稍后重试。',
+      accent: '#ef4444',
+      icon: '⚡',
+    },
+  };
+  const p = presets[status] || presets[404];
+  const finalTitle = title || `${status} · ${p.heading}`;
+  const finalDesc = message || p.desc;
+
+  const bodyHtml = `
+    <section class="card" style="max-width:680px;margin:36px auto;padding:48px 28px;text-align:center;position:relative;overflow:hidden;">
+      <img src="/logo-mark.svg" alt="AURA NODE" class="brand-logo-fx hero-logo-fx" style="width:64px;height:64px;margin:0 auto 12px;display:block;" />
+      <div class="mono" style="font-size:4.4rem;font-weight:800;line-height:1;letter-spacing:-0.04em;background:linear-gradient(135deg,${p.accent},#22d3ee);-webkit-background-clip:text;background-clip:text;color:transparent;margin-bottom:8px;">
+        ${escapeHtml(String(status))}
+      </div>
+      <h1 style="margin:0 0 10px;font-size:1.45rem;">${p.icon} ${escapeHtml(p.heading)}</h1>
+      <p class="muted" style="margin:0 auto 24px;max-width:460px;line-height:1.7;">${escapeHtml(finalDesc)}</p>
+      <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin-bottom:22px;">
+        <a class="btn btn-primary" href="/">← 返回首页</a>
+        <a class="btn" href="/series/">📚 专栏文档</a>
+        <a class="btn" href="/tools/">🛠 运维工具箱</a>
+        <a class="btn" href="/archive/">🗂 文章归档</a>
+      </div>
+      ${(reqPath || requestId) ? `
+        <div class="muted small mono" style="display:inline-flex;gap:12px;flex-wrap:wrap;justify-content:center;padding:8px 14px;border-radius:8px;background:rgba(148,163,184,.1);">
+          ${reqPath ? `<span>路径：${escapeHtml(reqPath)}</span>` : ''}
+          ${requestId ? `<span>追踪 ID：${escapeHtml(requestId)}</span>` : ''}
+        </div>` : ''}
+    </section>`;
+  return renderLayout({ title: finalTitle, settings, activeNav: '', bodyHtml });
+}
+
 /** 后台管理页外壳（由 /js/admin.js 驱动全可视化 SPA） */
 export function renderAdminPage({ settings }) {
   const bodyHtml = `<div id="admin-app" class="card" style="padding:28px;text-align:center;">正在加载管理后台…</div>`;
