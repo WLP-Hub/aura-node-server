@@ -27,20 +27,19 @@ services:
       - prometheus
 
   cadvisor:
-    image: zcube/cadvisor:latest
+    image: aura-node-server-aura-node:latest
     container_name: aura-cadvisor
     restart: unless-stopped
+    user: root
     ports:
       - "8081:8080"
-    privileged: true
+    environment:
+      - PORT=8080
+      - DOCKER_SOCK=/var/run/docker.sock
     volumes:
-      - /:/rootfs:ro
-      - /var/run:/var/run:ro
-      - /sys:/sys:ro
-      - /var/lib/docker/:/var/lib/docker:ro
-      - /dev/disk/:/dev/disk:ro
-    devices:
-      - /dev/kmsg
+      - ./container-exporter.mjs:/app/container-exporter.mjs:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    command: ["node", "/app/container-exporter.mjs"]
 
   node-exporter:
     image: prom/node-exporter:v1.8.2

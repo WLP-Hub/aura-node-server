@@ -1,0 +1,183 @@
+import http from 'node:http';
+
+const PORT = Number(process.env.PORT) || 8080;
+const DOCKER_SOCK = process.env.DOCKER_SOCK || '/var/run/docker.sock';
+
+function dockerGet(path) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ socketPath: DOCKER_SOCK, path, method: 'GET', timeout: 4000 }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => {
+        try {
+          resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+        } catch (err) {
+          reject(err);
+        }
+      });
+    });
+    req.on('error', reject);
+    req.on('timeout', () => { req.destroy(new Error('docker socket timeout')); });
+    req.end();
+  });
+}
+
+function esc(s) {
+  return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function fmtBytes(b) {
+  const n = Number(b) || 0;
+  if (n < 1024) return `${n} B`;
+  if (n < 1048576) return `${(n / 1024).toFixed(1)} KB`;
+  if (n < 1073741824) return `${(n / 1048576).toFixed(1)} MB`;
+  return `${(n / 1073741824).toFixed(2)} GB`;
+}
+
+async function collectContainers() {
+  const list = await dockerGet('/containers/json?all=1');
+  if (!Array.isArray(list)) return [];
+  const results = [];
+  await Promise.all(
+    list.map(async (c) => {
+      const name = (c.Names?.[0] || c.Id.slice(0, 12)).replace(/^\//, '');
+      const base = {
+        id: c.Id.slice(0, 12),
+        name,
+        image: c.Image,
+        state: c.State,
+        status: c.Status,
+        cpuPct: 0,
+        cpuTotalSec: 0,
+        memBytes: 0,
+        memLimit: 0,
+        rxBytes: 0,
+        txBytes: 0,
+      };
+      if (c.State === 'running') {
+        try {
+          const st = await dockerGet(`/containers/${c.Id}/stats?stream=false`);
+          const cpuDelta = (st.cpu_stats?.cpu_usage?.total_usage || 0) - (st.precpu_stats?.cpu_usage?.total_usage || 0);
+          const sysDelta = (st.cpu_stats?.system_cpu_usage || 0) - (st.precpu_stats?.system_cpu_usage || 0);
+          const cpus = st.cpu_stats?.online_cpus || st.cpu_stats?.cpu_usage?.percpu_usage?.length || 1;
+          base.cpuPct = sysDelta > 0 && cpuDelta > 0 ? Number(((cpuDelta / sysDelta) * cpus * 100).toFixed(2)) : 0;
+          base.cpuTotalSec = Number(((st.cpu_stats?.cpu_usage?.total_usage || 0) / 1e9).toFixed(3));
+          base.memBytes = st.memory_stats?.usage || 0;
+          base.memLimit = st.memory_stats?.limit || 0;
+          for (const net of Object.values(st.networks || {})) {
+            base.rxBytes += net.rx_bytes || 0;
+            base.txBytes += net.tx_bytes || 0;
+          }
+        } catch {
+          // 忽略单个容器瞬态采样错误
+        }
+      }
+      results.push(base);
+    })
+  );
+  return results.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+function renderProm(items) {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const lines = [
+    '# HELP container_last_seen 容器最后活跃时间',
+    '# TYPE container_last_seen gauge',
+    '# HELP container_cpu_usage_seconds_total 容器累计 CPU 时间（秒）',
+    '# TYPE container_cpu_usage_seconds_total counter',
+    '# HELP container_memory_working_set_bytes 容器内存占用（字节）',
+    '# TYPE container_memory_working_set_bytes gauge',
+    '# HELP container_network_receive_bytes_total 容器网络接收总字节',
+    '# TYPE container_network_receive_bytes_total counter',
+    '# HELP container_network_transmit_bytes_total 容器网络发送总字节',
+    '# TYPE container_network_transmit_bytes_total counter',
+  ];
+  for (const c of items) {
+    if (c.state !== 'running') continue;
+    const lbl = `name="${c.name.replace(/"/g, '\\"')}",id="${c.id}"`;
+    lines.push(`container_last_seen{${lbl}} ${nowSec}`);
+    lines.push(`container_cpu_usage_seconds_total{${lbl}} ${c.cpuTotalSec}`);
+    lines.push(`container_memory_working_set_bytes{${lbl}} ${c.memBytes}`);
+    lines.push(`container_network_receive_bytes_total{${lbl}} ${c.rxBytes}`);
+    lines.push(`container_network_transmit_bytes_total{${lbl}} ${c.txBytes}`);
+  }
+  return lines.join('\n') + '\n';
+}
+
+function renderHtml(items) {
+  const running = items.filter((i) => i.state === 'running').length;
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>AURA 容器监控（轻量 cAdvisor 替代）</title>
+  <meta http-equiv="refresh" content="10" />
+  <style>
+    body{margin:0;padding:24px;background:#0b1020;color:#e2e8f0;font-family:system-ui,-apple-system,sans-serif;}
+    .wrap{max-width:1100px;margin:0 auto;}
+    h1{margin:0 0 6px;font-size:1.5rem;}
+    .sub{color:#94a3b8;font-size:13px;margin-bottom:18px;}
+    .card{background:#111827;border:1px solid rgba(148,163,184,.18);border-radius:12px;overflow-x:auto;}
+    table{width:100%;border-collapse:collapse;font-size:13px;}
+    th,td{padding:11px 14px;text-align:left;border-bottom:1px solid rgba(148,163,184,.12);white-space:nowrap;}
+    th{background:#1e293b;color:#cbd5e1;}
+    .ok{color:#10b981;font-weight:700;}
+    .off{color:#f59e0b;font-weight:700;}
+    a{color:#818cf8;text-decoration:none;}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>🐳 AURA 实时容器监控</h1>
+    <div class="sub">运行中 <strong>${running}</strong> / 总计 <strong>${items.length}</strong> · 每 10 秒自动刷新 · <a href="/metrics">Prometheus /metrics</a></div>
+    <div class="card">
+      <table>
+        <thead><tr><th>容器名</th><th>状态</th><th>CPU %</th><th>内存占用</th><th>网络 RX / TX</th><th>镜像</th></tr></thead>
+        <tbody>
+          ${items.map((c) => `<tr>
+            <td><strong>${esc(c.name)}</strong></td>
+            <td class="${c.state === 'running' ? 'ok' : 'off'}">${esc(c.status || c.state)}</td>
+            <td>${c.cpuPct.toFixed(2)}%</td>
+            <td>${fmtBytes(c.memBytes)}</td>
+            <td>${fmtBytes(c.rxBytes)} / ${fmtBytes(c.txBytes)}</td>
+            <td style="color:#94a3b8;">${esc(c.image)}</td>
+          </tr>`).join('')}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</body>
+</html>`;
+}
+
+const server = http.createServer(async (req, res) => {
+  const url = (req.url || '/').split('?')[0];
+  try {
+    if (url === '/healthz') {
+      res.writeHead(200, { 'Content-Type': 'text/plain' });
+      res.end('ok');
+      return;
+    }
+    const items = await collectContainers();
+    if (url === '/metrics') {
+      res.writeHead(200, { 'Content-Type': 'text/plain; version=0.0.4; charset=utf-8' });
+      res.end(renderProm(items));
+      return;
+    }
+    if (url === '/api/containers') {
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ containers: items }));
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end(renderHtml(items));
+  } catch (err) {
+    res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('container-exporter error: ' + err.message);
+  }
+});
+
+server.listen(PORT, '0.0.0.0', () => {
+  console.log(`container-exporter listening on :${PORT}`);
+});

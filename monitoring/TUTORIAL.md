@@ -10,6 +10,7 @@
 |---|---|---|---|
 | **AURA NODE `/metrics`** | 应用自带的“体温计”，暴露实时指标 | `http://10.0.0.112:3000/metrics` | 无需登录（可选 `METRICS_TOKEN`） |
 | **Node Exporter** | 服务器宿主机“体温计”（CPU/内存/磁盘） | `http://10.0.0.112:9100/metrics` | 无需登录 |
+| **容器监控（`container-exporter.mjs`）** | 零外部镜像依赖，只读采集 Docker 容器 CPU/内存/网络 + 中文实时看板 | `http://10.0.0.112:8081/` | 无需登录 |
 | **Prometheus** | “数据仓库 + 闹钟”，每 15 秒去拉一次数据 | `http://10.0.0.112:9090` | 无需登录 |
 | **Grafana** | “大屏画师”，把 Prometheus 里的数据画成漂亮图表 | `http://10.0.0.112:3001` | `admin` / `admin123456` |
 | **Zabbix** | “企业值班员”，通过 `/api/zabbix` JSON 采集并告警 | `http://10.0.0.112:3000/api/zabbix` | 取决于你的 Zabbix 服务 |
