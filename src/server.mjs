@@ -2082,14 +2082,16 @@ async function handleRequest(req, res) {
 
       // 8) 在线登录会话设备管理（查看与踢下线）
       if (method === 'GET' && pathname === '/api/admin/sessions') {
-        const rows = db.prepare('SELECT id, user_id, ip, ua, expires_at, created_at FROM sessions ORDER BY id DESC LIMIT 50').all();
+        const rows = db.prepare('SELECT token_hash, user_id, ip, ua, expires_at, created_at FROM sessions ORDER BY created_at DESC LIMIT 50').all()
+          .map((r) => ({ id: r.token_hash.slice(0, 12), token_hash: r.token_hash, user_id: r.user_id, ip: r.ip, ua: r.ua, expires_at: r.expires_at, created_at: r.created_at }));
         bytesSent = sendJson(res, 200, { sessions: rows });
         return finishLog();
       }
-      const sessDel = pathname.match(/^\/api\/admin\/sessions\/(\d+)$/);
+      const sessDel = pathname.match(/^\/api\/admin\/sessions\/([a-fA-F0-9]+)$/);
       if (method === 'DELETE' && sessDel) {
-        db.prepare('DELETE FROM sessions WHERE id = ?').run(Number(sessDel[1]));
-        recordAuditLog({ operator: user.username, module: 'security', action: 'kick_session', detail: { id: sessDel[1] }, ip });
+        const prefix = sessDel[1];
+        db.prepare('DELETE FROM sessions WHERE token_hash = ? OR token_hash LIKE ?').run(prefix, `${prefix}%`);
+        recordAuditLog({ operator: user.username, module: 'security', action: 'kick_session', detail: { prefix }, ip });
         bytesSent = sendJson(res, 200, { ok: true });
         return finishLog();
       }
@@ -2097,7 +2099,7 @@ async function handleRequest(req, res) {
       // 9) RBAC 多用户管理基础
       if (pathname === '/api/admin/users') {
         if (method === 'GET') {
-          bytesSent = sendJson(res, 200, { users: db.prepare('SELECT id, username, display_name, role, created_at FROM users ORDER BY id ASC').all() });
+          bytesSent = sendJson(res, 200, { users: db.prepare('SELECT id, username, role, last_login_at, created_at FROM users ORDER BY id ASC').all() });
           return finishLog();
         }
         if (method === 'POST') {
@@ -2107,8 +2109,8 @@ async function handleRequest(req, res) {
           const role = ['admin', 'ops', 'editor', 'viewer'].includes(body.role) ? body.role : 'viewer';
           if (!uname || pwd.length < 6) { bytesSent = sendJson(res, 400, { error: '用户名不能为空且密码至少 6 位' }); return finishLog(); }
           const { hash, salt } = hashPassword(pwd);
-          db.prepare('INSERT INTO users (username, password_hash, salt, display_name, role, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(
-            uname, hash, salt, String(body.display_name || uname), role, localISO()
+          db.prepare('INSERT INTO users (username, password_hash, salt, role, created_at) VALUES (?, ?, ?, ?, ?)').run(
+            uname, hash, salt, role, localISO()
           );
           recordAuditLog({ operator: user.username, module: 'rbac', action: 'create_user', detail: { uname, role }, ip });
           bytesSent = sendJson(res, 201, { ok: true });

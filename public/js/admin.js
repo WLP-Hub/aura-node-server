@@ -2497,14 +2497,22 @@
     if (v29Btn) v29Btn.onclick = async () => {
       const wrap = document.getElementById('v29-hub-wrap');
       if (wrap.innerHTML.trim()) { wrap.innerHTML = ''; return; }
-      const [weekly, ssl, tpl, keys, sess, users] = await Promise.all([
-        api('/api/admin/ai/weekly-summary'),
-        api('/api/admin/ssl/domains'),
-        api('/api/admin/compose-templates'),
-        api('/api/admin/api-keys'),
-        api('/api/admin/sessions'),
-        api('/api/admin/users'),
-      ]);
+      wrap.innerHTML = '<div class="muted small">正在加载 V2.9 扩展工作台…</div>';
+      let weekly, ssl, tpl, keys, sess, users;
+      try {
+        [weekly, ssl, tpl, keys, sess, users] = await Promise.all([
+          api('/api/admin/ai/weekly-summary'),
+          api('/api/admin/ssl/domains'),
+          api('/api/admin/compose-templates'),
+          api('/api/admin/api-keys'),
+          api('/api/admin/sessions'),
+          api('/api/admin/users'),
+        ]);
+      } catch (err) {
+        wrap.innerHTML = `<div class="small" style="color:#ef4444;">加载失败：${esc(err.message)}</div>`;
+        toast(`V2.9 工作台加载失败：${err.message}`, 'err');
+        return;
+      }
       wrap.innerHTML = `
         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:12px;margin-top:8px;">
           <div class="card" style="padding:12px;">
@@ -2544,7 +2552,7 @@
           <div class="card" style="padding:12px;">
             <h4 style="margin:0 0 8px;">👥 RBAC 用户（${(users.users || []).length}）</h4>
             <div class="small">
-              ${(users.users || []).map((u) => `<div style="display:flex;justify-content:space-between;padding:2px 0;"><span>${esc(u.username)} <span class="badge small">${esc(u.role || 'admin')}</span></span><span class="muted">${esc(u.display_name || '')}</span></div>`).join('')}
+              ${(users.users || []).map((u) => `<div style="display:flex;justify-content:space-between;padding:2px 0;"><span>${esc(u.username)} <span class="badge small">${esc(u.role || 'admin')}</span></span><span class="muted">${esc(String(u.last_login_at || u.created_at || '').slice(0, 10))}</span></div>`).join('')}
             </div>
           </div>
         </div>`;
