@@ -1745,7 +1745,7 @@ async function handleRequest(req, res) {
         if (!hasLiveLLM()) {
           const reply = [
             `【离线 AIOps 终端】收到问题：「${message}」`,
-            `- 当前运行状态：内存使用 ${ctx.system?.memory?.usedPct ?? '-'}% | 数据库 ${Math.round((ctx.system?.storage?.dbBytes || 0) / 1024)} KB`,
+            `- 当前运行状态：内存使用 ${ctx.system?.memory?.systemUsedPct ?? '-'}% | 数据库 ${ctx.system?.storage?.dbSizeKB ?? 0} KB`,
             `- 今日流量：PV ${ctx.todayPV ?? 0} | 错误 ${ctx.todayErrors ?? 0}`,
             `- 最近异常 IP：${(ctx.topErrorIps || []).slice(0, 3).map((x) => `${x.ip}(${x.errs})`).join(', ') || '无'}`,
             '提示：在「站点设置 -> AI 运维与模型配置」填入 API Key 后可开启完整 LLM 多轮推理。',

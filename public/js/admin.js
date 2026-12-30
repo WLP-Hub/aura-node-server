@@ -274,9 +274,9 @@
           <h3 style="margin:0 0 10px;">系统运行状态</h3>
           <div class="small" style="display:grid;gap:6px;">
             <div>运行时间：<strong>${esc(st.uptimeText || `${st.uptimeSec || 0}s`)}</strong></div>
-            <div>CPU 负载：<strong>${esc((st.cpu?.loadAvg || []).join(' / ') || '-')}</strong>（${esc(st.cpu?.cores || '-')} 核）</div>
-            <div>系统内存：<strong>${esc(st.memory?.usedPct ?? '-')}%</strong>（剩余 ${esc(st.memory?.freeMB ?? '-')} MB）</div>
-            <div>数据库体积：<strong>${fmtBytes(st.storage?.dbBytes || 0)}</strong></div>
+            <div>CPU 负载：<strong>${esc((st.loadAvg || []).join(' / ') || '-')}</strong>（${esc(st.cpus || '-')} 核）</div>
+            <div>系统内存：<strong>${esc(st.memory?.systemUsedPct ?? '-')}%</strong>（总 ${esc(st.memory?.systemTotalMB ?? '-')} MB）</div>
+            <div>数据库体积：<strong>${fmtBytes(Math.round((st.storage?.dbSizeKB || 0) * 1024))}</strong></div>
             <div>Node 版本：<strong>${esc(st.nodeVersion || '-')}</strong> · 平台：<strong>${esc(st.platform || '-')}</strong></div>
           </div>
         </div>

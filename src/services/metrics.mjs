@@ -18,15 +18,19 @@ export function collectMetricsSnapshot() {
   const todayErrors = db.prepare('SELECT COUNT(*) AS c FROM access_logs WHERE date_key = ? AND status >= 400').get(today).c;
   const blockedIps = db.prepare("SELECT COUNT(*) AS c FROM ip_rules WHERE rule_type = 'block'").get().c;
 
+  const sysTotalBytes = Math.round(Number(sys.memory?.systemTotalMB || 0) * 1024 * 1024);
+  const sysUsedPct = Number(sys.memory?.systemUsedPct || 0);
+  const sysFreeBytes = Math.max(0, Math.round(sysTotalBytes * (1 - sysUsedPct / 100)));
+
   return {
     up: 1,
     uptime_seconds: Math.floor(Number(sys.uptimeSec || process.uptime())),
     memory_rss_bytes: Math.round(Number(sys.memory?.rssMB || 0) * 1024 * 1024),
-    memory_used_percent: Number(sys.memory?.usedPct || 0),
-    memory_free_bytes: Math.round(Number(sys.memory?.freeMB || 0) * 1024 * 1024),
-    cpu_cores: Number(sys.cpu?.cores || 1),
-    cpu_load_1m: Number(sys.cpu?.loadAvg?.[0] || 0),
-    db_size_bytes: Number(sys.storage?.dbBytes || 0),
+    memory_used_percent: sysUsedPct,
+    memory_free_bytes: sysFreeBytes,
+    cpu_cores: Number(sys.cpus || 1),
+    cpu_load_1m: Number(sys.loadAvg?.[0] || 0),
+    db_size_bytes: Math.round(Number(sys.storage?.dbSizeKB || 0) * 1024),
     posts_total: Number(postsTotal || 0),
     posts_published: Number(postsPublished || 0),
     comments_total: Number(commentsTotal || 0),

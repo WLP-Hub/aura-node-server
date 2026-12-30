@@ -24,8 +24,8 @@ export async function generateAndSaveReport(reportType = 'daily', notify = false
   const summaryJson = JSON.stringify({
     todayPV: ctx.todayPV,
     todayErrors: ctx.todayErrors,
-    memoryUsedPct: ctx.system?.memory?.usedPct,
-    dbBytes: ctx.system?.storage?.dbBytes,
+    memoryUsedPct: ctx.system?.memory?.systemUsedPct,
+    dbSizeKB: ctx.system?.storage?.dbSizeKB,
   });
   const info = db
     .prepare(
