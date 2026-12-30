@@ -55,6 +55,7 @@ import {
   renderHomePage,
   renderLayout,
   renderLinksPage,
+  renderNavPage,
   renderPostPage,
   renderQAPage,
   renderSeriesPage,
@@ -636,6 +637,12 @@ async function handleRequest(req, res) {
       return finishLog();
     }
 
+    if (method === 'GET' && (pathname === '/nav' || pathname === '/nav/')) {
+      const bookmarks = db.prepare('SELECT * FROM bookmarks ORDER BY sort_order ASC, id ASC').all();
+      bytesSent = sendHtml(res, 200, renderNavPage({ settings, bookmarks }));
+      return finishLog();
+    }
+
     if (method === 'GET' && (pathname === '/qa' || pathname === '/qa/')) {
       bytesSent = sendHtml(res, 200, renderQAPage({ settings }));
       return finishLog();
@@ -991,6 +998,54 @@ async function handleRequest(req, res) {
           .all()
           .reverse();
         bytesSent = sendJson(res, 200, { summary, status, recentAudit, dailyTrend });
+        return finishLog();
+      }
+
+      // 监控栈实时存活探测（Prometheus / Grafana / Zabbix）
+      if (method === 'GET' && pathname === '/api/admin/monitoring/probe') {
+        const probe = async (url) => {
+          try {
+            const r = await fetch(url, { signal: AbortSignal.timeout(1200) });
+            return { up: r.ok || r.status < 500, status: r.status };
+          } catch {
+            return { up: false, status: 0 };
+          }
+        };
+        const [prom, graf] = await Promise.all([
+          probe('http://127.0.0.1:9090/-/healthy'),
+          probe('http://127.0.0.1:3001/api/health'),
+        ]);
+        bytesSent = sendJson(res, 200, {
+          prometheus: { ...prom, port: 9090 },
+          grafana: { ...graf, port: 3001 },
+          zabbix: { up: true, path: '/api/zabbix' },
+          metricsPath: '/metrics',
+        });
+        return finishLog();
+      }
+
+      // 书签导航 CRUD（/nav/）
+      if (pathname === '/api/admin/bookmarks') {
+        if (method === 'GET') {
+          bytesSent = sendJson(res, 200, { bookmarks: db.prepare('SELECT * FROM bookmarks ORDER BY sort_order ASC, id ASC').all() });
+          return finishLog();
+        }
+        if (method === 'POST') {
+          const body = await readJsonBody(req);
+          const title = String(body.title || '').trim();
+          const url = safeUrl(String(body.url || '').trim());
+          if (!title || url === '#') return sendJson(res, 400, { error: '标题和合法链接不能为空' });
+          db.prepare('INSERT INTO bookmarks (group_name, title, url, description, sort_order, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(
+            String(body.group_name || '常用').trim(), title, url, String(body.description || ''), Number(body.sort_order) || 0, localISO()
+          );
+          bytesSent = sendJson(res, 201, { ok: true });
+          return finishLog();
+        }
+      }
+      const bmDel = pathname.match(/^\/api\/admin\/bookmarks\/(\d+)$/);
+      if (method === 'DELETE' && bmDel) {
+        db.prepare('DELETE FROM bookmarks WHERE id = ?').run(Number(bmDel[1]));
+        bytesSent = sendJson(res, 200, { ok: true });
         return finishLog();
       }
 

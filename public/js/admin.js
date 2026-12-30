@@ -241,7 +241,10 @@
   }
 
   async function renderOverview(el) {
-    const data = await api('/api/admin/overview');
+    const [data, mon] = await Promise.all([
+      api('/api/admin/overview'),
+      api('/api/admin/monitoring/probe').catch(() => null),
+    ]);
     const s = data.summary;
     const st = data.status;
     const maxPv = Math.max(1, ...(data.dailyTrend || []).map((d) => d.pv));
@@ -279,6 +282,16 @@
             <div>数据库体积：<strong>${fmtBytes(Math.round((st.storage?.dbSizeKB || 0) * 1024))}</strong></div>
             <div>Node 版本：<strong>${esc(st.nodeVersion || '-')}</strong> · 平台：<strong>${esc(st.platform || '-')}</strong></div>
           </div>
+        </div>
+      </div>
+      <div class="card" style="padding:14px;margin-top:14px;">
+        <h3 style="margin:0 0 10px;">📡 监控平台快捷入口</h3>
+        <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;font-size:13px;">
+          <a class="btn small" href="/metrics" target="_blank">🟢 Prometheus /metrics</a>
+          <a class="btn small" href="/api/zabbix" target="_blank">🟢 Zabbix /api/zabbix</a>
+          <span class="badge small">${mon?.prometheus?.up ? '🟢 Prometheus :9090 在线' : '⚪ Prometheus :9090 未启动'}</span>
+          <span class="badge small">${mon?.grafana?.up ? '🟢 Grafana :3001 在线' : '⚪ Grafana :3001 未启动'}</span>
+          <span class="muted small">启动命令：<code>./ops.sh mon-up</code></span>
         </div>
       </div>
       <div class="card" style="padding:14px;margin-top:14px;">
@@ -745,10 +758,11 @@
   }
 
   async function renderCMS(el) {
-    const [{ pages }, { links }, { entries }] = await Promise.all([
+    const [{ pages }, { links }, { entries }, { bookmarks }] = await Promise.all([
       api('/api/admin/pages'),
       api('/api/admin/short-links'),
       api('/api/admin/guestbook'),
+      api('/api/admin/bookmarks'),
     ]);
     el.innerHTML = `
       <div class="card" style="padding:14px;margin-bottom:14px;">
@@ -773,6 +787,17 @@
         </form>
         ${links.map((l) => `<div style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid rgba(148,163,184,.12);gap:8px;flex-wrap:wrap;"><span><strong>/go/${esc(l.code)}</strong> → <a href="${esc(l.target_url)}" target="_blank" class="small muted">${esc(l.target_url)}</a> <span class="badge small">点击 ${l.clicks}</span></span><button class="btn small" data-del-sl="${l.id}" style="color:#ef4444;">删</button></div>`).join('')}
       </div>
+      <div class="card" style="padding:14px;margin-bottom:14px;">
+        <h3 style="margin:0 0 10px;">🧭 运维网址导航管理（展示于 /nav/）</h3>
+        <form id="bm-form" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+          <input name="group_name" placeholder="分组" value="监控运维" style="width:110px;" />
+          <input name="title" placeholder="名称 *" style="width:140px;" required />
+          <input name="url" placeholder="https://... 或 /path" style="flex:1;min-width:180px;" required />
+          <input name="description" placeholder="简介" style="width:160px;" />
+          <button class="btn btn-primary small">添加书签</button>
+        </form>
+        ${(bookmarks || []).map((b) => `<div style="display:flex;justify-content:space-between;padding:5px 0;border-bottom:1px solid rgba(148,163,184,.12);gap:8px;"><span class="small"><span class="badge small">${esc(b.group_name)}</span> <strong>${esc(b.title)}</strong> <span class="muted">${esc(b.url)}</span></span><button class="btn small" data-del-bm="${b.id}" style="color:#ef4444;">删</button></div>`).join('')}
+      </div>
       <div class="card" style="padding:14px;">
         <h3 style="margin:0 0 10px;">💬 访客留言板管理（${entries.length}）</h3>
         ${entries.map((e) => `<div style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid rgba(148,163,184,.12);gap:8px;"><div><strong>${esc(e.nickname)}</strong>：<span class="small">${esc(e.content)}</span></div><button class="btn small" data-del-gb="${e.id}" style="color:#ef4444;">删</button></div>`).join('') || '<p class="muted small">暂无留言</p>'}
@@ -789,6 +814,13 @@
       toast('短链已创建', 'ok');
       switchTab('cms');
     };
+    document.getElementById('bm-form').onsubmit = async (e) => {
+      e.preventDefault();
+      await api('/api/admin/bookmarks', { method: 'POST', body: JSON.stringify(Object.fromEntries(new FormData(e.target).entries())) });
+      toast('书签已添加', 'ok');
+      switchTab('cms');
+    };
+    el.querySelectorAll('[data-del-bm]').forEach((b) => (b.onclick = async () => { await api(`/api/admin/bookmarks/${b.dataset.delBm}`, { method: 'DELETE' }); switchTab('cms'); }));
     el.querySelectorAll('[data-del-pg]').forEach((b) => (b.onclick = async () => { await api(`/api/admin/pages/${b.dataset.delPg}`, { method: 'DELETE' }); switchTab('cms'); }));
     el.querySelectorAll('[data-del-sl]').forEach((b) => (b.onclick = async () => { await api(`/api/admin/short-links/${b.dataset.delSl}`, { method: 'DELETE' }); switchTab('cms'); }));
     el.querySelectorAll('[data-del-gb]').forEach((b) => (b.onclick = async () => { await api(`/api/admin/guestbook/${b.dataset.delGb}`, { method: 'DELETE' }); switchTab('cms'); }));

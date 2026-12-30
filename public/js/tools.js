@@ -41,6 +41,8 @@
     { id: 'backup-sh', cat: '生成器', label: '备份与清理脚本' },
     { id: 'prom-alert', cat: '生成器', label: 'Prometheus 告警' },
     { id: 'nginx-gen', cat: '生成器', label: 'Nginx 反代片段' },
+    { id: 'k8s-gen', cat: '生成器', label: 'Kubernetes YAML' },
+    { id: 'dockerfile-gen', cat: '生成器', label: 'Dockerfile 生成' },
     { id: 'cron', cat: '计算/速查', label: 'Crontab 翻译' },
     { id: 'cidr', cat: '计算/速查', label: 'CIDR 子网计算' },
     { id: 'chmod', cat: '计算/速查', label: 'Chmod 权限计算' },
@@ -51,6 +53,8 @@
     { id: 'crypto', cat: '编解码', label: '密码 / UUID / Hash' },
     { id: 'timestamp', cat: '时间/正则', label: '时间戳转换' },
     { id: 'regex', cat: '时间/正则', label: '正则测试器' },
+    { id: 'yaml-json', cat: '时间/正则', label: 'YAML ↔ JSON' },
+    { id: 'diff', cat: '时间/正则', label: '配置 Diff 对比' },
   ];
 
   const CHEATSHEET = [
@@ -368,6 +372,161 @@ ${ws ? '        proxy_set_header Upgrade $http_upgrade;\n        proxy_set_heade
       };
       el.querySelectorAll('input').forEach((inp) => inp.addEventListener('input', gen));
       gen();
+    } else if (id === 'k8s-gen') {
+      el.innerHTML = `
+        <h2 style="margin:0 0 6px;">☸️ Kubernetes YAML 生成器</h2>
+        <div class="tool-grid-2">
+          <div><label class="small muted">应用名称</label><input id="k8-name" value="aura-web" /></div>
+          <div><label class="small muted">命名空间</label><input id="k8-ns" value="default" /></div>
+          <div><label class="small muted">镜像</label><input id="k8-img" value="nginx:1.27-alpine" /></div>
+          <div><label class="small muted">副本数</label><input id="k8-rep" type="number" value="2" /></div>
+          <div><label class="small muted">容器端口</label><input id="k8-port" type="number" value="80" /></div>
+          <div><label class="small muted">Ingress 域名（可选）</label><input id="k8-host" value="app.example.com" /></div>
+        </div>
+        ${outBlock('k8', 'k8s-app.yml')}`;
+      const out = bindOut('k8', 'k8s-app.yml');
+      const gen = () => {
+        const name = document.getElementById('k8-name').value.trim() || 'app';
+        const ns = document.getElementById('k8-ns').value.trim() || 'default';
+        const img = document.getElementById('k8-img').value.trim() || 'nginx:alpine';
+        const rep = Math.max(1, Number(document.getElementById('k8-rep').value) || 2);
+        const port = Number(document.getElementById('k8-port').value) || 80;
+        const host = document.getElementById('k8-host').value.trim();
+        out.textContent = `apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ${name}
+  namespace: ${ns}
+spec:
+  replicas: ${rep}
+  selector:
+    matchLabels: { app: ${name} }
+  template:
+    metadata:
+      labels: { app: ${name} }
+    spec:
+      containers:
+        - name: ${name}
+          image: ${img}
+          ports:
+            - containerPort: ${port}
+          resources:
+            requests: { cpu: "100m", memory: "128Mi" }
+            limits:   { cpu: "500m", memory: "512Mi" }
+          livenessProbe:
+            tcpSocket: { port: ${port} }
+            initialDelaySeconds: 15
+            periodSeconds: 20
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ${name}-svc
+  namespace: ${ns}
+spec:
+  selector: { app: ${name} }
+  ports:
+    - port: 80
+      targetPort: ${port}${host ? `
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: ${name}-ing
+  namespace: ${ns}
+spec:
+  rules:
+    - host: ${host}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: ${name}-svc
+                port: { number: 80 }` : ''}`;
+      };
+      el.querySelectorAll('input').forEach((i) => i.addEventListener('input', gen));
+      gen();
+    } else if (id === 'dockerfile-gen') {
+      el.innerHTML = `
+        <h2 style="margin:0 0 6px;">📦 Dockerfile 多阶段构建生成器</h2>
+        <div class="tool-grid-2">
+          <div><label class="small muted">语言栈</label><select id="df-lang"><option value="node">Node.js 22 (Alpine)</option><option value="python">Python 3.12 (Slim)</option><option value="go">Go 1.23 (多阶段 Scratch/Alpine)</option><option value="nginx">Nginx 静态站点</option></select></div>
+          <div><label class="small muted">监听端口</label><input id="df-port" type="number" value="3000" /></div>
+          <label class="small"><input type="checkbox" id="df-nonroot" checked /> 使用非 root 用户运行</label>
+          <label class="small"><input type="checkbox" id="df-tz" checked /> 设置 Asia/Shanghai 时区</label>
+        </div>
+        ${outBlock('df', 'Dockerfile')}`;
+      const out = bindOut('df', 'Dockerfile');
+      const gen = () => {
+        const lang = document.getElementById('df-lang').value;
+        const port = Number(document.getElementById('df-port').value) || 3000;
+        const nonroot = document.getElementById('df-nonroot').checked;
+        const tz = document.getElementById('df-tz').checked;
+        const tzLine = tz ? '\nENV TZ=Asia/Shanghai' : '';
+        let txt = '';
+        if (lang === 'node') {
+          txt = `FROM node:22-alpine AS base\nWORKDIR /app${tzLine}\nCOPY package*.json ./\nRUN npm ci --omit=dev 2>/dev/null || true\nCOPY . .\n${nonroot ? 'USER node\n' : ''}EXPOSE ${port}\nHEALTHCHECK --interval=30s --timeout=5s CMD wget -qO- http://127.0.0.1:${port}/ >/dev/null || exit 1\nCMD ["node", "src/server.mjs"]`;
+        } else if (lang === 'python') {
+          txt = `FROM python:3.12-slim\nWORKDIR /app${tzLine}\nENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1\nCOPY requirements.txt ./\nRUN pip install --no-cache-dir -r requirements.txt\nCOPY . .\n${nonroot ? 'RUN useradd -m app && chown -R app:app /app\nUSER app\n' : ''}EXPOSE ${port}\nCMD ["python", "app.py"]`;
+        } else if (lang === 'go') {
+          txt = `FROM golang:1.23-alpine AS builder\nWORKDIR /src\nCOPY go.mod go.sum ./\nRUN go mod download\nCOPY . .\nRUN CGO_ENABLED=0 GOOS=linux go build -o /out/app .\n\nFROM alpine:3.20${tzLine}\nCOPY --from=builder /out/app /usr/local/bin/app\n${nonroot ? 'RUN adduser -D app\nUSER app\n' : ''}EXPOSE ${port}\nENTRYPOINT ["/usr/local/bin/app"]`;
+        } else {
+          txt = `FROM nginx:1.27-alpine${tzLine}\nCOPY dist/ /usr/share/nginx/html/\nEXPOSE 80\nCMD ["nginx", "-g", "daemon off;"]`;
+        }
+        out.textContent = txt;
+      };
+      el.querySelectorAll('input,select').forEach((i) => i.addEventListener('input', gen));
+      gen();
+    } else if (id === 'yaml-json') {
+      el.innerHTML = `
+        <h2 style="margin:0 0 6px;">⇄ JSON → YAML 快速转换器</h2>
+        <textarea id="yj-in" rows="7" class="mono" placeholder='{"app":"aura","ports":[3000],"env":{"TZ":"Asia/Shanghai"}}'></textarea>
+        <div style="display:flex;gap:8px;margin:8px 0;">
+          <button class="btn btn-primary small" id="yj-btn">转为 YAML</button>
+          <button class="btn small" id="yj-copy">复制结果</button>
+        </div>
+        <pre id="yj-out" class="ai-output" style="white-space:pre-wrap;"></pre>`;
+      const toYaml = (val, indent = 0) => {
+        const sp = '  '.repeat(indent);
+        if (val === null || val === undefined) return 'null';
+        if (typeof val !== 'object') return typeof val === 'string' && /[:#\n]/.test(val) ? JSON.stringify(val) : String(val);
+        if (Array.isArray(val)) return val.map((it) => `${sp}- ${typeof it === 'object' && it !== null ? '\n' + toYaml(it, indent + 1) : toYaml(it, 0)}`).join('\n');
+        return Object.entries(val).map(([k, v]) => typeof v === 'object' && v !== null ? `${sp}${k}:\n${toYaml(v, indent + 1)}` : `${sp}${k}: ${toYaml(v, 0)}`).join('\n');
+      };
+      document.getElementById('yj-btn').onclick = () => {
+        try {
+          const obj = JSON.parse(document.getElementById('yj-in').value);
+          document.getElementById('yj-out').textContent = toYaml(obj);
+        } catch (e) { toast('JSON 语法错误：' + e.message, 'err'); }
+      };
+      document.getElementById('yj-copy').onclick = () => copyText(document.getElementById('yj-out').textContent);
+    } else if (id === 'diff') {
+      el.innerHTML = `
+        <h2 style="margin:0 0 6px;">📝 配置文件 / .env 逐行 Diff 对比</h2>
+        <div class="tool-grid-2">
+          <div><label class="small muted">旧版本 A</label><textarea id="df-a" rows="7" class="mono">PORT=3000\nNODE_ENV=production\nLOG_DAYS=7</textarea></div>
+          <div><label class="small muted">新版本 B</label><textarea id="df-b" rows="7" class="mono">PORT=3000\nNODE_ENV=production\nLOG_DAYS=30\nTRUST_PROXY=1</textarea></div>
+        </div>
+        <button class="btn btn-primary small" id="df-run" style="margin:10px 0;">对比差异</button>
+        <div id="df-res" class="ai-output mono small" style="white-space:pre-wrap;"></div>`;
+      const run = () => {
+        const a = document.getElementById('df-a').value.split(/\r?\n/);
+        const b = document.getElementById('df-b').value.split(/\r?\n/);
+        const setA = new Set(a), setB = new Set(b);
+        const lines = [];
+        for (const l of a) {
+          if (setB.has(l)) lines.push(`  ${esc(l)}`);
+          else lines.push(`<span style="color:#ef4444;">- ${esc(l)}</span>`);
+        }
+        for (const l of b) {
+          if (!setA.has(l)) lines.push(`<span style="color:#10b981;">+ ${esc(l)}</span>`);
+        }
+        document.getElementById('df-res').innerHTML = lines.join('\n');
+      };
+      document.getElementById('df-run').onclick = run;
+      run();
     } else if (id === 'cron') {
       el.innerHTML = `
         <h2 style="margin:0 0 6px;">⏱ Crontab 表达式生成与翻译</h2>

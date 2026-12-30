@@ -24,6 +24,7 @@ export function renderLayout({ title, description = '', settings = {}, activeNav
     { href: '/archive/', label: '归档', en: 'Archive' },
     { href: '/links/', label: '友链', en: 'Links' },
     { href: '/guestbook/', label: '留言板', en: 'Guestbook' },
+    { href: '/nav/', label: '导航', en: 'Nav' },
     { href: '/tools/', label: '工具箱', en: 'Tools' },
     { href: '/qa/', label: 'AI 问答', en: 'AI QA' },
     { href: '/about/', label: '关于', en: 'About' },
@@ -338,6 +339,7 @@ export function renderPostPage({ settings, post, tags, comments, locked, unlockE
             <button type="button" class="btn btn-primary" id="btn-like" data-slug="${escapeHtml(post.slug)}">👍 点赞 (<span id="like-num">${post.likes}</span>)</button>
             <button type="button" class="btn" id="btn-fav" data-slug="${escapeHtml(post.slug)}">⭐ 收藏 (<span id="fav-num">${post.favorites}</span>)</button>
             <button type="button" class="btn" id="btn-poster">🖼 生成分享海报</button>
+            <button type="button" class="btn small" id="btn-pdf">🖨 导出 PDF</button>
             <button type="button" class="btn small" id="btn-sepia">📜 护眼</button>
             <button type="button" class="btn small" id="btn-font">Aa 字号</button>
             <button type="button" class="btn small" id="btn-wide">↔ 宽屏</button>
@@ -430,6 +432,8 @@ export function renderPostPage({ settings, post, tags, comments, locked, unlockE
       var likeBtn = document.getElementById('btn-like');
       // 阅读模式增强：护眼纸张 / 字号调节 / 宽屏专注
       var bSepia = document.getElementById('btn-sepia');
+      var bPdf = document.getElementById('btn-pdf');
+      if (bPdf) bPdf.addEventListener('click', function () { window.print(); });
       var bFont = document.getElementById('btn-font');
       var bWide = document.getElementById('btn-wide');
       var fontSizes = ['15px', '17px', '19px'];
@@ -886,6 +890,41 @@ export function renderGuestbookPage({ settings, entries = [] }) {
     })();
   </script>`;
   return renderLayout({ title: '留言板', settings, activeNav: '/guestbook/', bodyHtml, extraScript });
+}
+
+/** 个人运维网址导航页 (/nav/) */
+export function renderNavPage({ settings, bookmarks = [] }) {
+  const groups = {};
+  for (const b of bookmarks) {
+    const g = b.group_name || '常用';
+    if (!groups[g]) groups[g] = [];
+    groups[g].push(b);
+  }
+  const bodyHtml = `
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin:6px 0 16px;">
+      <h1 style="margin:0;">🧭 运维网址导航</h1>
+      <input id="nav-filter" placeholder="搜索书签名称或简介…" style="max-width:260px;" />
+    </div>
+    ${Object.entries(groups).map(([g, list]) => `
+      <section class="card nav-group" style="margin-bottom:16px;padding:16px;">
+        <h2 style="margin:0 0 12px;font-size:16px;">${escapeHtml(g)}</h2>
+        <div class="grid-3">
+          ${list.map((b) => `
+            <a class="card card-hover nav-item" data-search="${escapeHtml((b.title + ' ' + (b.description || '')).toLowerCase())}" href="${escapeHtml(safeUrl(b.url))}" target="${String(b.url).startsWith('http') ? '_blank' : '_self'}" rel="noopener noreferrer" style="padding:12px 14px;text-decoration:none;color:inherit;">
+              <strong>${escapeHtml(b.title)} ${String(b.url).startsWith('http') ? '↗' : ''}</strong>
+              <div class="muted small" style="margin-top:4px;">${escapeHtml(b.description || b.url)}</div>
+            </a>`).join('')}
+        </div>
+      </section>`).join('') || '<div class="card muted small">暂无书签，可在后台「单页/短链」中添加。</div>'}`;
+  const extraScript = `<script>
+    document.getElementById('nav-filter')?.addEventListener('input', function (e) {
+      var q = e.target.value.trim().toLowerCase();
+      document.querySelectorAll('.nav-item').forEach(function (el) {
+        el.style.display = (!q || el.dataset.search.indexOf(q) >= 0) ? '' : 'none';
+      });
+    });
+  </script>`;
+  return renderLayout({ title: '运维导航', settings, activeNav: '/nav/', bodyHtml, extraScript });
 }
 
 /** 后台管理页外壳（由 /js/admin.js 驱动全可视化 SPA） */

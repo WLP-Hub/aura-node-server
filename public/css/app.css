@@ -518,3 +518,32 @@ body.reader-wide .sidebar {
     position: static;
   }
 }
+
+/* --- 打印 / 导出 PDF 优化样式 --- */
+@media print {
+  .notice-bar,
+  .site-header,
+  .site-footer,
+  .sidebar,
+  .interact-bar,
+  #comments,
+  #read-progress,
+  .toast-wrap,
+  .search-modal {
+    display: none !important;
+  }
+  body,
+  .card {
+    background: #fff !important;
+    color: #111 !important;
+    box-shadow: none !important;
+    border: 0 !important;
+  }
+  .post-layout {
+    grid-template-columns: 1fr !important;
+  }
+  pre,
+  blockquote {
+    page-break-inside: avoid;
+  }
+}
