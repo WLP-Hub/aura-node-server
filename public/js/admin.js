@@ -132,8 +132,8 @@
     { id: 'overview', label: '📊 概览' },
     { id: 'stats', label: '📈 统计大屏' },
     { id: 'containers', label: '🐳 容器管理' },
-    { id: 'uptime', label: '📡 拨测/资产' },
-    { id: 'bastion', label: '🧭 跳板机' },
+    { id: 'uptime', label: '📡 服务拨测' },
+    { id: 'bastion', label: '🏰 堡垒机' },
     { id: 'posts', label: '📝 文章' },
     { id: 'taxonomy', label: '🗂 分类/专栏' },
     { id: 'comments', label: '💬 评论/友链' },
@@ -710,14 +710,14 @@
   }
 
   async function renderUptimeAndHosts(el) {
-    const [{ monitors }, { hosts }] = await Promise.all([
-      api('/api/admin/monitors'),
-      api('/api/admin/hosts'),
-    ]);
+    const { monitors } = await api('/api/admin/monitors');
     el.innerHTML = `
-      <div class="card" style="padding:14px;margin-bottom:14px;">
+      <div class="card" style="padding:14px;">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
-          <h3 style="margin:0;">📡 服务拨测与健康监测</h3>
+          <div>
+            <h3 style="margin:0;">📡 服务拨测与健康监测</h3>
+            <div class="muted small">主机资产管理已整合至「🏰 堡垒机」一体化控制台</div>
+          </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
             <a class="btn small" href="/api/admin/export/bundle">导出整站迁移包 JSON</a>
             <button type="button" class="btn btn-primary small" id="btn-mon-checkall">立即拨测全部</button>
@@ -739,29 +739,6 @@
               <button class="btn small" data-del-mon="${m.id}" style="color:#ef4444;">删</button>
             </div>`).join('')}
         </div>
-      </div>
-      <div class="card" style="padding:14px;">
-        <h3 style="margin:0 0 10px;">🖥️ SSH 主机资产清单（不存明文密码）</h3>
-        <form id="host-add-form" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;margin-bottom:12px;">
-          <input name="name" placeholder="主机名 *" required />
-          <input name="ip" placeholder="IP / 域名 *" required />
-          <input name="port" type="number" value="22" placeholder="端口" />
-          <input name="username" value="root" placeholder="用户" />
-          <input name="role" placeholder="用途" />
-          <input name="expire_at" placeholder="到期时间" />
-          <button class="btn btn-primary small">添加主机</button>
-        </form>
-        <div style="overflow-x:auto;">
-          <table style="width:100%;border-collapse:collapse;font-size:13px;">
-            <thead><tr style="text-align:left;border-bottom:1px solid rgba(148,163,184,.25);"><th>主机</th><th>地址</th><th>用途</th><th>到期</th><th>操作</th></tr></thead>
-            <tbody>
-              ${(hosts || []).map((h) => {
-                const sshCmd = `ssh -p ${h.port} ${h.username}@${h.ip}`;
-                return `<tr style="border-bottom:1px solid rgba(148,163,184,.12);"><td style="padding:6px 4px;"><strong>${esc(h.name)}</strong></td><td class="mono">${esc(h.username)}@${esc(h.ip)}:${h.port}</td><td>${esc(h.role || '-')}</td><td class="muted small">${esc(h.expire_at || '-')}</td><td style="white-space:nowrap;"><button class="btn small" data-copy-ssh="${esc(sshCmd)}">复制 SSH</button> <button class="btn small" data-del-host="${h.id}" style="color:#ef4444;">删</button></td></tr>`;
-              }).join('')}
-            </tbody>
-          </table>
-        </div>
       </div>`;
     document.getElementById('btn-mon-checkall').onclick = async () => {
       const r = await api('/api/admin/monitors/check-all', { method: 'POST' });
@@ -775,160 +752,204 @@
       switchTab('uptime');
     };
     el.querySelectorAll('[data-del-mon]').forEach((b) => (b.onclick = async () => { await api(`/api/admin/monitors/${b.dataset.delMon}`, { method: 'DELETE' }); switchTab('uptime'); }));
-    document.getElementById('host-add-form').onsubmit = async (e) => {
-      e.preventDefault();
-      await api('/api/admin/hosts', { method: 'POST', body: JSON.stringify(Object.fromEntries(new FormData(e.target).entries())) });
-      switchTab('uptime');
-    };
-    el.querySelectorAll('[data-copy-ssh]').forEach((b) => (b.onclick = () => window.auraCopy(b.dataset.copySsh, '已复制 SSH 命令 ✓')));
-    el.querySelectorAll('[data-del-host]').forEach((b) => (b.onclick = async () => { await api(`/api/admin/hosts/${b.dataset.delHost}`, { method: 'DELETE' }); switchTab('uptime'); }));
   }
 
-  async function renderBastion(el) {
+  async function renderBastion(el, subTab = 'assets', preselect = null) {
     const [{ hosts }, keyInfo, histInfo] = await Promise.all([
       api('/api/admin/hosts'),
       api('/api/admin/bastion/key').catch(() => ({ exists: false, pubKey: '' })),
       api('/api/admin/bastion/history').catch(() => ({ history: [] })),
     ]);
     const hostList = hosts || [];
-    const defaultHost = hostList[0] || { name: '本地虚拟机', ip: location.hostname || '10.0.0.112', port: 22, username: 'root' };
+    const cur = preselect || hostList[0] || { name: '本地虚拟机', ip: location.hostname || '10.0.0.112', port: 22, username: 'root' };
+    const subTabs = [
+      ['assets', `🖥 主机资产 (${hostList.length})`],
+      ['terminal', '⚡ 远程诊断终端'],
+      ['templates', '📋 连接模板 / SCP'],
+      ['keys', `🔑 密钥托管${keyInfo.exists ? ' (已就绪)' : ''}`],
+      ['audit', `📑 会话审计 (${(histInfo.history || []).length})`],
+    ];
+
     el.innerHTML = `
-      <div class="card" style="padding:14px;margin-bottom:14px;">
-        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
-          <h3 style="margin:0;">🧭 跳板机控制台（Bastion / ProxyJump）</h3>
-          <button type="button" class="btn small" id="bs-probe-all">批量探测全部资产</button>
-        </div>
-        <p class="muted small" style="margin:0 0 12px;">零明文密码存储 · 支持 ED25519 密钥托管、SSH Banner 探测、<code>ProxyJump (-J)</code> / <code>SCP</code> 命令生成、12 条只读白名单远程诊断与全程审计。</p>
-        <div id="bs-all-out" style="margin-bottom:10px;display:flex;gap:6px;flex-wrap:wrap;"></div>
-        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;margin-bottom:12px;">
+      <div class="card" style="padding:14px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
           <div>
-            <label class="small muted">选择主机资产</label>
-            <select id="bs-preset">
-              ${hostList.map((h, i) => `<option value="${i}">${esc(h.name)} (${esc(h.ip)})</option>`).join('')}
-              <option value="custom">自定义地址…</option>
-            </select>
+            <h3 style="margin:0;">🏰 堡垒机 / 跳板机一体化控制台</h3>
+            <div class="muted small">零明文密码 · 资产托管、ProxyJump 跳板、ED25519 密钥、白名单只读诊断与全程审计</div>
           </div>
-          <div><label class="small muted">目标 IP / 域名</label><input id="bs-ip" value="${esc(defaultHost.ip)}" /></div>
-          <div><label class="small muted">端口</label><input id="bs-port" type="number" value="${esc(defaultHost.port)}" /></div>
-          <div><label class="small muted">用户名</label><input id="bs-user" value="${esc(defaultHost.username)}" /></div>
-          <div><label class="small muted">跳板机地址（可选，如 root@10.0.0.112）</label><input id="bs-jump" value="" placeholder="留空表示直连" /></div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            ${subTabs.map(([id, lbl]) => `<button type="button" class="btn small ${subTab === id ? 'btn-primary' : ''}" data-bs-tab="${id}">${lbl}</button>`).join('')}
+          </div>
         </div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px;">
-          <button type="button" class="btn btn-primary small" id="bs-probe">🔍 检测 SSH 连通性</button>
-          <button type="button" class="btn small" id="bs-copy-cmd">复制 SSH 命令</button>
-          <button type="button" class="btn small" id="bs-copy-cfg">复制 ~/.ssh/config</button>
-          <button type="button" class="btn small" id="bs-copy-scp">复制 SCP 上传</button>
-          <span id="bs-status" class="small muted"></span>
-        </div>
-        <div class="code-viewer">
-          <div class="code-viewer-head"><span>SSH / ProxyJump / SCP 连接模板</span></div>
-          <pre id="bs-cmd-out" style="padding:10px 14px !important;white-space:pre-wrap;"></pre>
-        </div>
-      </div>
+        <div id="bs-panel"></div>
+      </div>`;
 
-      <div class="card" style="padding:14px;margin-bottom:14px;">
-        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
-          <h4 style="margin:0;">🔑 跳板机免密密钥对（ED25519 · 持久化于 ./data/ssh/）</h4>
-          <button type="button" class="btn small btn-primary" id="bs-gen-key">${keyInfo.exists ? '重新查看公钥' : '一键生成密钥对'}</button>
-        </div>
-        ${keyInfo.exists
-          ? `<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;"><code class="mono small" style="word-break:break-all;flex:1;">${esc(keyInfo.pubKey)}</code><button type="button" class="btn small" id="bs-copy-pub">复制公钥</button></div><div class="muted small" style="margin-top:6px;">将此公钥追加到目标服务器 <code>~/.ssh/authorized_keys</code> 即可启用下方免密远程诊断。</div>`
-          : `<p class="muted small" style="margin:0;">尚未生成跳板机密钥，点击右上角即可生成安全的 ED25519 密钥对。</p>`}
-      </div>
+    el.querySelectorAll('[data-bs-tab]').forEach((b) => {
+      b.onclick = () => renderBastion(el, b.dataset.bsTab, cur);
+    });
 
-      <div class="card" style="padding:14px;margin-bottom:14px;">
-        <h4 style="margin:0 0 8px;">⚡ 白名单只读远程诊断终端（12 条安全命令）</h4>
+    const panel = document.getElementById('bs-panel');
+
+    if (subTab === 'assets') {
+      panel.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+          <strong class="small">主机资产管理（已登记 ${hostList.length} 台）</strong>
+          <button type="button" class="btn btn-primary small" id="bs-probe-all">批量探测全部连通性</button>
+        </div>
+        <div id="bs-all-out" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;"></div>
+        <form id="bs-host-form" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;margin-bottom:12px;">
+          <input name="name" placeholder="主机名称 *" required />
+          <input name="ip" placeholder="IP / 域名 *" required />
+          <input name="port" type="number" value="22" placeholder="端口" />
+          <input name="username" value="root" placeholder="用户名" />
+          <input name="role" placeholder="用途 / 标签" />
+          <input name="expire_at" placeholder="到期时间" />
+          <button class="btn btn-primary small">+ 添加主机</button>
+        </form>
+        <div style="overflow-x:auto;">
+          <table style="width:100%;border-collapse:collapse;font-size:13px;">
+            <thead><tr style="text-align:left;border-bottom:1px solid rgba(148,163,184,.25);"><th>主机</th><th>SSH 地址</th><th>用途</th><th>到期</th><th>操作</th></tr></thead>
+            <tbody>
+              ${hostList.map((h, idx) => {
+                const sshCmd = `ssh -p ${h.port} ${h.username}@${h.ip}`;
+                return `<tr style="border-bottom:1px solid rgba(148,163,184,.12);">
+                  <td style="padding:7px 4px;"><strong>${esc(h.name)}</strong></td>
+                  <td class="mono">${esc(h.username)}@${esc(h.ip)}:${h.port}</td>
+                  <td>${esc(h.role || '-')}</td>
+                  <td class="muted small">${esc(h.expire_at || '-')}</td>
+                  <td style="white-space:nowrap;">
+                    <button class="btn btn-primary small" data-bs-go="${idx}">诊断</button>
+                    <button class="btn small" data-bs-tpl="${idx}">模板</button>
+                    <button class="btn small" data-bs-copyssh="${esc(sshCmd)}">复制 SSH</button>
+                    <button class="btn small" data-bs-delhost="${h.id}" style="color:#ef4444;">删</button>
+                  </td>
+                </tr>`;
+              }).join('') || '<tr><td colspan="5" class="muted" style="padding:10px;">暂无主机，请先添加</td></tr>'}
+            </tbody>
+          </table>
+        </div>`;
+      document.getElementById('bs-host-form').onsubmit = async (e) => {
+        e.preventDefault();
+        await api('/api/admin/hosts', { method: 'POST', body: JSON.stringify(Object.fromEntries(new FormData(e.target).entries())) });
+        toast('已登记主机资产', 'ok');
+        renderBastion(el, 'assets');
+      };
+      document.getElementById('bs-probe-all').onclick = async () => {
+        const box = document.getElementById('bs-all-out');
+        box.innerHTML = '<span class="small muted">批量探测中…</span>';
+        const r = await api('/api/admin/bastion/probe-all', { method: 'POST' });
+        box.innerHTML = (r.results || []).map((x) => `<span class="badge small">${x.ok ? '🟢' : '🔴'} ${esc(x.name)} (${x.latencyMs}ms${x.banner ? ` · ${esc(x.banner.slice(0, 24))}` : ''})</span>`).join('');
+      };
+      panel.querySelectorAll('[data-bs-go]').forEach((b) => (b.onclick = () => renderBastion(el, 'terminal', hostList[Number(b.dataset.bsGo)])));
+      panel.querySelectorAll('[data-bs-tpl]').forEach((b) => (b.onclick = () => renderBastion(el, 'templates', hostList[Number(b.dataset.bsTpl)])));
+      panel.querySelectorAll('[data-bs-copyssh]').forEach((b) => (b.onclick = () => window.auraCopy(b.dataset.bsCopyssh, '已复制 SSH 命令 ✓')));
+      panel.querySelectorAll('[data-bs-delhost]').forEach((b) => (b.onclick = async () => {
+        if (!confirm('确认删除该主机资产记录？')) return;
+        await api(`/api/admin/hosts/${b.dataset.bsDelhost}`, { method: 'DELETE' });
+        renderBastion(el, 'assets');
+      }));
+    } else if (subTab === 'terminal') {
+      panel.innerHTML = `
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;margin-bottom:10px;">
+          <select id="bs-t-sel">${hostList.map((h, i) => `<option value="${i}" ${h.ip === cur.ip ? 'selected' : ''}>${esc(h.name)} (${esc(h.ip)})</option>`).join('')}</select>
+          <input id="bs-t-ip" value="${esc(cur.ip)}" placeholder="目标 IP" />
+          <input id="bs-t-port" type="number" value="${esc(cur.port)}" placeholder="端口" />
+          <input id="bs-t-user" value="${esc(cur.username)}" placeholder="用户" />
+          <button type="button" class="btn small" id="bs-t-probe">检测连通</button>
+        </div>
+        <div id="bs-t-status" class="small muted" style="margin-bottom:8px;"></div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;">
           ${[['uptime', '负载 uptime'], ['free', '内存 free -h'], ['disk', '磁盘 df -h'], ['uname', '内核 uname -a'], ['ports', '端口 ss -tlnp'], ['docker', '容器 docker ps'], ['top_cpu', 'Top CPU'], ['top_mem', 'Top 内存'], ['last_logins', '最近登录'], ['failed_ssh', 'SSH 失败日志'], ['systemd_failed', '失败服务'], ['dmesg_oom', 'OOM 检查']].map(([k, l]) => `<button type="button" class="btn small" data-bs-exec="${k}">${l}</button>`).join('')}
         </div>
         <div class="code-viewer">
-          <div class="code-viewer-head"><span id="bs-term-title">终端输出（点击上方按钮执行）</span><button type="button" class="btn small" id="bs-term-copy">复制输出</button></div>
-          <pre id="bs-term-out" style="min-height:140px;max-height:360px;white-space:pre-wrap;">就绪。</pre>
-        </div>
-      </div>
-
-      <div class="card" style="padding:14px;">
-        <h4 style="margin:0 0 8px;">📑 跳板机操作审计历史（最近 15 条）</h4>
-        ${(histInfo.history || []).map((h) => `<div class="small" style="display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px solid rgba(148,163,184,.12);gap:8px;flex-wrap:wrap;"><span><strong>${esc(h.action)}</strong> · <span class="muted">${esc(h.operator)}</span> · <span class="mono muted">${esc(String(h.detail_json || '').slice(0, 80))}</span></span><span class="muted">${esc(String(h.time).slice(5, 19).replace('T', ' '))} (${esc(h.status)})</span></div>`).join('') || '<p class="muted small">暂无审计记录</p>'}
-      </div>`;
-
-    const pSel = document.getElementById('bs-preset');
-    const ipIn = document.getElementById('bs-ip');
-    const portIn = document.getElementById('bs-port');
-    const userIn = document.getElementById('bs-user');
-    const jumpIn = document.getElementById('bs-jump');
-    const cmdOut = document.getElementById('bs-cmd-out');
-    const stBox = document.getElementById('bs-status');
-    const termOut = document.getElementById('bs-term-out');
-    const termTitle = document.getElementById('bs-term-title');
-
-    const buildSnippet = () => {
-      const ip = ipIn.value.trim() || '10.0.0.112';
-      const port = Number(portIn.value) || 22;
-      const usr = userIn.value.trim() || 'root';
-      const jmp = jumpIn.value.trim();
-      const cmd = `ssh ${jmp ? `-J ${jmp} ` : ''}-p ${port} ${usr}@${ip}`;
-      const scp = `scp ${jmp ? `-o ProxyJump=${jmp} ` : ''}-P ${port} ./local-file ${usr}@${ip}:/tmp/`;
-      const alias = `aura-${ip.replace(/[^a-zA-Z0-9]/g, '-')}`;
-      const cfg = `Host ${alias}\n    HostName ${ip}\n    User ${usr}\n    Port ${port}${jmp ? `\n    ProxyJump ${jmp}` : ''}\n    ServerAliveInterval 60`;
-      cmdOut.textContent = `# SSH 连接命令：\n${cmd}\n\n# SCP 上传命令：\n${scp}\n\n# ~/.ssh/config 片段：\n${cfg}`;
-      return { cmd, cfg, scp };
-    };
-    pSel.onchange = () => {
-      const h = hostList[Number(pSel.value)];
-      if (!h) return;
-      ipIn.value = h.ip; portIn.value = h.port; userIn.value = h.username;
-      buildSnippet();
-    };
-    [ipIn, portIn, userIn, jumpIn].forEach((i) => i.addEventListener('input', buildSnippet));
-    buildSnippet();
-
-    document.getElementById('bs-copy-cmd').onclick = () => window.auraCopy(buildSnippet().cmd, '已复制 SSH 命令 ✓');
-    document.getElementById('bs-copy-cfg').onclick = () => window.auraCopy(buildSnippet().cfg, '已复制 ~/.ssh/config 片段 ✓');
-    document.getElementById('bs-copy-scp').onclick = () => window.auraCopy(buildSnippet().scp, '已复制 SCP 上传命令 ✓');
-    document.getElementById('bs-term-copy').onclick = () => window.auraCopy(termOut.textContent, '已复制终端输出 ✓');
-    const cpPub = document.getElementById('bs-copy-pub');
-    if (cpPub) cpPub.onclick = () => window.auraCopy(keyInfo.pubKey, '已复制 ED25519 公钥 ✓');
-    document.getElementById('bs-gen-key').onclick = async () => {
-      try {
-        await api('/api/admin/bastion/key/generate', { method: 'POST' });
-        toast('跳板机密钥已就绪！', 'ok');
-        switchTab('bastion');
-      } catch (err) { toast(err.message, 'err'); }
-    };
-
-    document.getElementById('bs-probe-all').onclick = async () => {
-      const box = document.getElementById('bs-all-out');
-      box.innerHTML = '<span class="small muted">批量探测中…</span>';
-      const r = await api('/api/admin/bastion/probe-all', { method: 'POST' });
-      box.innerHTML = (r.results || []).map((x) => `<span class="badge small">${x.ok ? '🟢' : '🔴'} ${esc(x.name)} (${x.latencyMs}ms)</span>`).join('');
-    };
-
-    document.getElementById('bs-probe').onclick = async () => {
-      stBox.textContent = '探测中…';
-      try {
+          <div class="code-viewer-head"><span id="bs-term-title">终端就绪（只读白名单，全程审计）</span><button type="button" class="btn small" id="bs-term-copy">复制输出</button></div>
+          <pre id="bs-term-out" style="min-height:170px;max-height:420px;white-space:pre-wrap;">选择主机并点击上方诊断命令执行…</pre>
+        </div>`;
+      const sel = document.getElementById('bs-t-sel');
+      const ipIn = document.getElementById('bs-t-ip');
+      const portIn = document.getElementById('bs-t-port');
+      const userIn = document.getElementById('bs-t-user');
+      sel.onchange = () => {
+        const h = hostList[Number(sel.value)];
+        if (h) { ipIn.value = h.ip; portIn.value = h.port; userIn.value = h.username; }
+      };
+      document.getElementById('bs-t-probe').onclick = async () => {
+        const st = document.getElementById('bs-t-status');
+        st.textContent = '探测中…';
         const r = await api('/api/admin/bastion/probe', { method: 'POST', body: JSON.stringify({ ip: ipIn.value.trim(), port: Number(portIn.value) }) });
-        stBox.textContent = r.ok ? `🟢 可达 · ${r.latencyMs}ms ${r.banner ? `· ${r.banner}` : ''}` : `🔴 不可达 · ${r.error}`;
-      } catch (err) { stBox.textContent = `检测失败：${err.message}`; }
-    };
-
-    el.querySelectorAll('[data-bs-exec]').forEach((b) => {
-      b.onclick = async () => {
-        const cmdKey = b.dataset.bsExec;
-        termTitle.textContent = `执行中：${userIn.value}@${ipIn.value} -> ${cmdKey} ...`;
-        termOut.textContent = '正在连接远程主机…';
-        try {
+        st.textContent = r.ok ? `🟢 可达 · ${r.latencyMs}ms ${r.banner ? `· ${r.banner}` : ''}` : `🔴 不可达 · ${r.error}`;
+      };
+      const termOut = document.getElementById('bs-term-out');
+      const termTitle = document.getElementById('bs-term-title');
+      document.getElementById('bs-term-copy').onclick = () => window.auraCopy(termOut.textContent, '已复制终端输出 ✓');
+      panel.querySelectorAll('[data-bs-exec]').forEach((b) => {
+        b.onclick = async () => {
+          termTitle.textContent = `执行中：${userIn.value}@${ipIn.value} -> ${b.dataset.bsExec}`;
+          termOut.textContent = '正在执行…';
           const r = await api('/api/admin/bastion/exec', {
             method: 'POST',
-            body: JSON.stringify({ ip: ipIn.value.trim(), port: Number(portIn.value), username: userIn.value.trim(), cmdKey }),
+            body: JSON.stringify({ ip: ipIn.value.trim(), port: Number(portIn.value), username: userIn.value.trim(), cmdKey: b.dataset.bsExec }),
           });
           termTitle.textContent = `${r.ok ? '🟢' : '⚠️'} ${r.target} $ ${r.cmd} (${r.latencyMs || 0}ms)`;
-          termOut.textContent = r.ok ? (r.output || '(无输出)') : `${r.output}\n\n💡 提示：${r.tip || ''}`;
-        } catch (err) {
-          termOut.textContent = `执行异常：${err.message}`;
-        }
+          termOut.textContent = r.ok ? (r.output || '(无输出)') : `${r.output}\n\n💡 ${r.tip || ''}`;
+        };
+      });
+    } else if (subTab === 'templates') {
+      panel.innerHTML = `
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;margin-bottom:10px;">
+          <input id="bt-ip" value="${esc(cur.ip)}" placeholder="目标 IP" />
+          <input id="bt-port" type="number" value="${esc(cur.port)}" placeholder="端口" />
+          <input id="bt-user" value="${esc(cur.username)}" placeholder="用户名" />
+          <input id="bt-jump" value="" placeholder="跳板机（如 root@10.0.0.112，可选）" />
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+          <button type="button" class="btn btn-primary small" id="bt-c-ssh">复制 SSH 命令</button>
+          <button type="button" class="btn small" id="bt-c-scp">复制 SCP 命令</button>
+          <button type="button" class="btn small" id="bt-c-cfg">复制 ~/.ssh/config</button>
+        </div>
+        <div class="code-viewer"><pre id="bt-out" style="white-space:pre-wrap;"></pre></div>`;
+      const ipIn = document.getElementById('bt-ip'), portIn = document.getElementById('bt-port'), userIn = document.getElementById('bt-user'), jumpIn = document.getElementById('bt-jump'), out = document.getElementById('bt-out');
+      const gen = () => {
+        const ip = ipIn.value.trim() || '10.0.0.112', port = Number(portIn.value) || 22, usr = userIn.value.trim() || 'root', jmp = jumpIn.value.trim();
+        const ssh = `ssh ${jmp ? `-J ${jmp} ` : ''}-p ${port} ${usr}@${ip}`;
+        const scp = `scp ${jmp ? `-o ProxyJump=${jmp} ` : ''}-P ${port} ./local-file ${usr}@${ip}:/tmp/`;
+        const cfg = `Host aura-${ip.replace(/[^a-zA-Z0-9]/g, '-')}\n    HostName ${ip}\n    User ${usr}\n    Port ${port}${jmp ? `\n    ProxyJump ${jmp}` : ''}\n    ServerAliveInterval 60`;
+        out.textContent = `# SSH 命令：\n${ssh}\n\n# SCP 上传命令：\n${scp}\n\n# ~/.ssh/config：\n${cfg}`;
+        return { ssh, scp, cfg };
       };
-    });
+      [ipIn, portIn, userIn, jumpIn].forEach((i) => i.addEventListener('input', gen));
+      gen();
+      document.getElementById('bt-c-ssh').onclick = () => window.auraCopy(gen().ssh, '已复制 SSH 命令 ✓');
+      document.getElementById('bt-c-scp').onclick = () => window.auraCopy(gen().scp, '已复制 SCP 命令 ✓');
+      document.getElementById('bt-c-cfg').onclick = () => window.auraCopy(gen().cfg, '已复制 ~/.ssh/config ✓');
+    } else if (subTab === 'keys') {
+      panel.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+          <strong class="small">堡垒机免密 ED25519 密钥对（持久化于 ./data/ssh/，权限 600）</strong>
+          <button type="button" class="btn btn-primary small" id="bk-gen">${keyInfo.exists ? '刷新公钥' : '一键生成密钥对'}</button>
+        </div>
+        ${keyInfo.exists
+          ? `<div class="code-viewer" style="margin-bottom:10px;"><div class="code-viewer-head"><span>公钥 id_ed25519.pub</span><button type="button" class="btn small" id="bk-copy">复制公钥</button></div><pre style="white-space:pre-wrap;">${esc(keyInfo.pubKey)}</pre></div>
+             <div class="muted small">在目标主机执行：<code>mkdir -p ~/.ssh && chmod 700 ~/.ssh && echo '${esc(keyInfo.pubKey)}' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys</code></div>`
+          : `<p class="muted small">尚未生成密钥，点击右上角按钮即可生成 ED25519 密钥对。</p>`}`;
+      const cb = document.getElementById('bk-copy');
+      if (cb) cb.onclick = () => window.auraCopy(keyInfo.pubKey, '已复制公钥 ✓');
+      document.getElementById('bk-gen').onclick = async () => {
+        await api('/api/admin/bastion/key/generate', { method: 'POST' });
+        toast('密钥已就绪', 'ok');
+        renderBastion(el, 'keys', cur);
+      };
+    } else if (subTab === 'audit') {
+      panel.innerHTML = `
+        <div style="overflow-x:auto;">
+          <table style="width:100%;border-collapse:collapse;font-size:12px;">
+            <thead><tr style="text-align:left;border-bottom:1px solid rgba(148,163,184,.25);"><th>时间</th><th>操作人</th><th>动作</th><th>状态</th><th>详情</th></tr></thead>
+            <tbody>
+              ${(histInfo.history || []).map((h) => `<tr style="border-bottom:1px solid rgba(148,163,184,.12);"><td style="padding:5px 4px;white-space:nowrap;">${esc(String(h.time).slice(5, 19).replace('T', ' '))}</td><td>${esc(h.operator)}</td><td><strong>${esc(h.action)}</strong></td><td style="color:${h.status === 'success' ? '#10b981' : '#f59e0b'};">${esc(h.status)}</td><td class="mono muted">${esc(String(h.detail_json || '').slice(0, 120))}</td></tr>`).join('') || '<tr><td colspan="5" class="muted" style="padding:10px;">暂无堡垒机操作审计记录</td></tr>'}
+            </tbody>
+          </table>
+        </div>`;
+    }
   }
 
   async function renderPosts(el) {
