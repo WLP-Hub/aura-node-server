@@ -56,3 +56,7 @@
 7. **HTTP 局域网兼容复制（`window.auraCopy`）**：在 `https`/`localhost` 优先使用 `navigator.clipboard`，在 `http://<IP>` 非安全上下文下自动降级为隐藏 `textarea` + `document.execCommand('copy')`，保证全站复制按钮在所有环境可用。
 8. **详细结构化访问日志（对齐 Nginx JSON / OpenTelemetry 语义）**：`access_logs` 自动平滑迁移并采集 `request_id`（同步写入响应头 `X-Request-Id`）、`host`、`protocol`、`ip`、`xff`、`method`、`path`、`query`、`url`、`status`、`bytes`、`latency_ms`、`content_type`、`referer`、`accept_lang`、`browser`、`os`、`client_type`、`ua`；后台支持查看完整 JSON 详情并导出 CSV/JSON。
 9. **统一美观中文错误页（`renderErrorPage`）**：HTML `403`、`404`、`500` 页面统一使用品牌极光动效图标、渐变大号状态码、快捷导航与 `Request ID` 追踪显示。
+10. **后台 7 大分组二级导航与跨模块 AI 副驾驶（v2.2）**：
+    - 后台原 14 个平铺 Tab 重组为 7 大主分组 + 二级子 Tab（`#admin-subtabs`）：`概览与大屏`、`内容创作`、`堡垒与容器`、`拨测与日志`、`AI 智能中心`、`安全与备份`、`系统设置`。
+    - 新增通用 AI 分析弹窗 `openAiModal(title, message, kind)`，并在容器日志、WebSSH 终端输出、访问日志异常分析、安全审计评分四大高频运维入口接入 `🤖 AI` 一键解读/分析/加固建议按钮。
+    - `DEFAULT_SETTINGS` 新增 12 项可视化站点配置（幂等写入 `site_settings`）：`site.logoUrl`、`theme.codeTheme`、`site.headInject`、`blog.showReadingTime`、`blog.showSharePoster`、`blog.autoToc`、`ops.monitorIntervalSec`、`ops.containerWarnCpuPct`、`ops.containerWarnMemPct`、`bastion.defaultTimeoutSec`、`bastion.bannerText`、`security.auditRetentionDays`。

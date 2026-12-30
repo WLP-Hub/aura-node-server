@@ -128,30 +128,25 @@
     });
   }
 
-  const TABS = [
-    { id: 'overview', label: '📊 概览' },
-    { id: 'stats', label: '📈 统计大屏' },
-    { id: 'containers', label: '🐳 容器管理' },
-    { id: 'uptime', label: '📡 服务拨测' },
-    { id: 'bastion', label: '🏰 堡垒机' },
-    { id: 'posts', label: '📝 文章' },
-    { id: 'taxonomy', label: '🗂 分类/专栏' },
-    { id: 'comments', label: '💬 评论/友链' },
-    { id: 'projects', label: '🚀 关于/项目' },
-    { id: 'cms', label: '📄 单页/短链' },
-    { id: 'uploads', label: '🖼 媒体库' },
-    { id: 'ai', label: '🤖 AI 运维' },
-    { id: 'logs', label: '📜 日志与告警' },
-    { id: 'audit', label: '🛡 安全体检' },
-    { id: 'deploygen', label: '🧰 部署生成' },
-    { id: 'backups', label: '💾 备份与恢复' },
-    { id: 'settings', label: '⚙️ 站点设置' },
+  // 7 大合并重组一级模块（每个分组下包含清晰的子模块标签）
+  const NAV_GROUPS = [
+    { id: 'dashboard', label: '📊 概览与大屏', items: [['overview', '概览与监控'], ['stats', '统计大屏']] },
+    { id: 'content', label: '📝 内容创作', items: [['posts', '文章'], ['taxonomy', '分类/专栏'], ['comments', '评论/友链'], ['uploads', '媒体库'], ['projects', '关于/项目'], ['cms', '单页/短链/书签']] },
+    { id: 'infra', label: '🏰 堡垒与容器', items: [['bastion', '堡垒机 (WebSSH)'], ['containers', 'Docker 容器']] },
+    { id: 'observe', label: '📡 拨测与日志', items: [['uptime', '服务拨测'], ['logs', '访问/审计/告警']] },
+    { id: 'ai', label: '🤖 AI 智能中心', items: [['ai', 'AIOps 终端与日报']] },
+    { id: 'secbackup', label: '🛡 安全与备份', items: [['audit', '安全/死链/SEO 体检'], ['backups', '备份/恢复/S3'], ['deploygen', '部署配置生成']] },
+    { id: 'settings', label: '⚙️ 系统设置', items: [['settings', '全站可视化设置']] },
   ];
+
+  function findGroupForTab(tabId) {
+    return NAV_GROUPS.find((g) => g.items.some(([id]) => id === tabId)) || NAV_GROUPS[0];
+  }
 
   function renderShell() {
     root.style.textAlign = 'left';
     root.innerHTML = `
-      <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;margin-bottom:16px;padding-bottom:12px;border-bottom:1px solid var(--border, rgba(148,163,184,.25));">
+      <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;margin-bottom:14px;padding-bottom:12px;border-bottom:1px solid var(--border, rgba(148,163,184,.25));">
         <div style="display:flex;align-items:center;gap:10px;">
           <img src="/logo-mark.svg" alt="logo" class="brand-logo-fx" style="width:28px;height:28px;" />
           <strong>AURA NODE 控制台</strong>
@@ -164,13 +159,17 @@
           <button type="button" class="btn small" id="btn-logout">退出登录</button>
         </div>
       </div>
-      <div id="admin-tabs" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:18px;">
-        ${TABS.map((t) => `<button type="button" class="btn small" data-tab="${t.id}">${t.label}</button>`).join('')}
+      <div id="admin-tabs" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;">
+        ${NAV_GROUPS.map((g) => `<button type="button" class="btn small" data-group="${g.id}">${g.label}</button>`).join('')}
       </div>
+      <div id="admin-subtabs" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:16px;padding:8px 10px;border-radius:10px;background:rgba(148,163,184,.08);"></div>
       <div id="admin-body">加载中…</div>`;
 
-    root.querySelectorAll('[data-tab]').forEach((btn) => {
-      btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+    root.querySelectorAll('[data-group]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const g = NAV_GROUPS.find((x) => x.id === btn.dataset.group);
+        if (g && g.items.length) switchTab(g.items[0][0]);
+      });
     });
     document.getElementById('btn-logout').addEventListener('click', async () => {
       await api('/api/auth/logout', { method: 'POST' });
@@ -218,9 +217,22 @@
 
   async function switchTab(tab) {
     state.tab = tab;
-    root.querySelectorAll('[data-tab]').forEach((b) => {
-      b.classList.toggle('btn-primary', b.dataset.tab === tab);
+    const grp = findGroupForTab(tab);
+    root.querySelectorAll('[data-group]').forEach((b) => {
+      b.classList.toggle('btn-primary', b.dataset.group === grp.id);
     });
+    const subWrap = document.getElementById('admin-subtabs');
+    if (subWrap) {
+      if (grp.items.length <= 1) {
+        subWrap.style.display = 'none';
+      } else {
+        subWrap.style.display = 'flex';
+        subWrap.innerHTML = grp.items.map(([id, lbl]) => `<button type="button" class="btn small ${id === tab ? 'btn-primary' : ''}" data-subtab="${id}">${lbl}</button>`).join('');
+        subWrap.querySelectorAll('[data-subtab]').forEach((sb) => {
+          sb.addEventListener('click', () => switchTab(sb.dataset.subtab));
+        });
+      }
+    }
     const body = document.getElementById('admin-body');
     body.innerHTML = '<p class="muted">加载中…</p>';
     try {
@@ -243,6 +255,40 @@
       else if (tab === 'settings') await renderSettings(body);
     } catch (err) {
       body.innerHTML = `<div style="color:#ef4444;padding:16px;">加载失败：${esc(err.message)}</div>`;
+    }
+  }
+
+  /** 通用 AI 辅助分析弹窗（可在日志、容器、堡垒机、安全体检任意处一键调用） */
+  async function openAiModal(title, message, kind = 'health') {
+    const old = document.getElementById('aura-ai-modal');
+    if (old) old.remove();
+    const modal = document.createElement('div');
+    modal.id = 'aura-ai-modal';
+    modal.className = 'search-modal';
+    modal.innerHTML = `
+      <div class="search-dialog card" style="max-width:740px;text-align:left;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px;">
+          <strong class="small">🤖 AI 智能辅助 · ${esc(title)}</strong>
+          <div style="display:flex;gap:6px;">
+            <button type="button" class="btn small" id="aim-copy">复制分析</button>
+            <button type="button" class="btn small btn-primary" id="aim-close">关闭</button>
+          </div>
+        </div>
+        <div class="code-viewer"><pre id="aim-out" style="max-height:58vh;white-space:pre-wrap;">正在调用 AI 分析…</pre></div>
+      </div>`;
+    document.body.appendChild(modal);
+    const close = () => modal.remove();
+    modal.addEventListener('click', (e) => { if (e.target === modal) close(); });
+    document.getElementById('aim-close').onclick = close;
+    try {
+      const r = message
+        ? await api('/api/admin/ai/chat', { method: 'POST', body: JSON.stringify({ message, history: [] }) })
+        : await api('/api/admin/ai/diagnose', { method: 'POST', body: JSON.stringify({ kind }) });
+      const text = r.reply || r.content || JSON.stringify(r, null, 2);
+      document.getElementById('aim-out').textContent = text;
+      document.getElementById('aim-copy').onclick = () => window.auraCopy(text, '已复制 AI 分析结果 ✓');
+    } catch (err) {
+      document.getElementById('aim-out').textContent = `AI 分析失败：${err.message}`;
     }
   }
 
@@ -664,6 +710,7 @@
                 <input id="cl-q" placeholder="关键字过滤…" style="width:130px;" />
                 <select id="cl-tail" style="width:90px;"><option value="100">100 行</option><option value="300">300 行</option><option value="500">500 行</option></select>
                 <label class="small muted"><input type="checkbox" id="cl-auto" /> 3s刷新</label>
+                <button type="button" class="btn small" id="cl-ai">🤖 AI 分析</button>
                 <button type="button" class="btn small" id="cl-dl">下载</button>
                 <button type="button" class="btn small" id="cl-copy">复制</button>
                 <button type="button" class="btn small btn-primary" id="cl-close">关闭</button>
@@ -697,6 +744,7 @@
           if (e.target.checked) timer = setInterval(fetchLogs, 3000);
         };
         document.getElementById('cl-copy').onclick = () => window.auraCopy(rawLogs, '已复制容器日志 ✓');
+        document.getElementById('cl-ai').onclick = () => openAiModal(`容器 ${cid} 日志分析`, `请分析以下 Docker 容器（${cid}）最近日志中的错误、异常与优化建议：\n\n${rawLogs.slice(-2500)}`);
         document.getElementById('cl-dl').onclick = () => {
           const blob = new Blob([rawLogs], { type: 'text/plain;charset=utf-8' });
           const u = URL.createObjectURL(blob);
@@ -891,6 +939,7 @@
               <span id="bs-term-title" class="mono">WebSSH · ${esc(cur.username)}@${esc(cur.ip)}:${esc(cur.port)}</span>
             </div>
             <div style="display:flex;gap:6px;">
+              <button type="button" class="btn small" id="bs-term-ai">🤖 AI 解读</button>
               <button type="button" class="btn small" id="bs-term-clear">清屏</button>
               <button type="button" class="btn small" id="bs-term-dl">导出</button>
               <button type="button" class="btn small" id="bs-term-copy">复制</button>
@@ -987,6 +1036,7 @@
       panel.querySelectorAll('[data-ws-quick]').forEach((b) => (b.onclick = () => runWebCmd(b.dataset.wsQuick)));
       document.getElementById('bs-term-clear').onclick = () => { termOut.textContent = ''; };
       document.getElementById('bs-term-copy').onclick = () => window.auraCopy(termOut.textContent, '已复制终端输出 ✓');
+      document.getElementById('bs-term-ai').onclick = () => openAiModal(`WebSSH 输出解读`, `请解释以下服务器（${ipIn.value}）终端输出含义，并给出下一步排查建议：\n\n${termOut.textContent.slice(-2500)}`);
       document.getElementById('bs-term-dl').onclick = () => {
         const blob = new Blob([termOut.textContent], { type: 'text/plain;charset=utf-8' });
         const u = URL.createObjectURL(blob);
@@ -1794,6 +1844,7 @@
           <h3 style="margin:0;">访问日志（最近 80 条）</h3>
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
             <label class="small muted" style="display:inline-flex;align-items:center;gap:4px;"><input type="checkbox" id="chk-hide-health" checked /> 隐藏健康检查 (/api/health)</label>
+            <button type="button" class="btn small" id="btn-log-ai">🤖 AI 异常分析</button>
             <a class="btn small" href="/api/admin/logs/export?type=access&format=csv">导出 CSV</a>
             <a class="btn small" href="/api/admin/logs/export?type=access&format=json">导出 JSON</a>
           </div>
@@ -1861,6 +1912,8 @@
       hideHealth.addEventListener('change', applyHealthFilter);
       applyHealthFilter();
     }
+    const btnLogAi = document.getElementById('btn-log-ai');
+    if (btnLogAi) btnLogAi.onclick = () => openAiModal('访问日志异常诊断', '', 'access');
     el.querySelectorAll('[data-log-detail]').forEach((b) => (b.onclick = () => {
       const item = access[Number(b.dataset.logDetail)];
       const jsonText = JSON.stringify(item, null, 2);
@@ -1901,7 +1954,10 @@
             <h3 style="margin:0;">🛡 安全审计与健康评分</h3>
             <div class="muted small">当前评级：${esc(sec.level)}</div>
           </div>
-          <div style="font-size:2rem;font-weight:800;color:${color};">${sec.score} <span style="font-size:1rem;">/ 100</span></div>
+          <div style="display:flex;align-items:center;gap:12px;">
+            <button type="button" class="btn small" id="btn-sec-ai">🤖 AI 加固建议</button>
+            <div style="font-size:2rem;font-weight:800;color:${color};">${sec.score} <span style="font-size:1rem;">/ 100</span></div>
+          </div>
         </div>
         <div style="height:8px;background:rgba(148,163,184,.2);border-radius:4px;overflow:hidden;margin:12px 0;">
           <div style="height:100%;width:${sec.score}%;background:${color};"></div>
@@ -1931,6 +1987,8 @@
             <button class="btn small" data-seo-apply="${it.id}" data-seo-sum="${esc(it.suggestedSummary)}" data-seo-tags="${esc((it.suggestedTags || []).join(','))}">一键回填</button>
           </div>`).join('') || '<p class="muted small">太棒了，所有已发布文章 SEO 完整度良好！</p>'}
       </div>`;
+    const secAiBtn = document.getElementById('btn-sec-ai');
+    if (secAiBtn) secAiBtn.onclick = () => openAiModal('安全评分加固建议', `当前站点安全评分为 ${sec.score}/100（${sec.level}），未通过项：${sec.checks.filter((c) => !c.pass).map((c) => c.title).join('、') || '无'}。请给出按优先级排序的加固步骤。`);
     document.getElementById('btn-media-scan').onclick = async () => {
       const box = document.getElementById('media-scan-out');
       box.textContent = '扫描中…';
