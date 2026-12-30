@@ -82,3 +82,25 @@
     - 文章管理页重构为：顶部 5 项交互式统计卡片（全部/已发布/草稿/归档/置顶）+ 关键词/状态/分类/专栏多维筛选栏 + 多选浮动批量操作栏 + 单行快捷发布/置顶切换。
 15. **全模块一键删除 / 清理（`POST /api/admin/bulk-delete`）**：
     - 强制 `confirmed: true` 二次确认与 `audit_logs` 留痕，统一支持：`categories` / `series` / `tags`（`empty` 清理空项/未引用、`all` 清空全部并安全解除文章关联）、`posts`（`drafts` 清空草稿、`all` 清空全部）、`comments` / `links`（`pending` 清空待审、`all` 清空全部）、`guestbook`、`ip_rules`（`expired`/`all`）、`ai_reports`、`access_logs`。
+
+## 四、V2.9.0 里程碑新增功能清单
+
+- **知识库与阅读体验**：
+  - `/graph/` 与 `GET /api/graph` — 双向链接 `[[标题]]` 与专栏结构交互式 SVG 知识图谱。
+  - `/bookmarks/` — 浏览器本地收藏夹与教程已读/未读进度统计页。
+  - `/series/:slug/print/` 与 `GET /api/series/:slug/export-md` — 专栏一键合并导出 Markdown 与打印级 PDF 电子书。
+  - `POST /api/posts/:slug/quiz` — 随堂自测题生成器（AI 优先 + 离线标题规则兜底）。
+- **内容创作与防误删**：
+  - 回收站（软删除 `posts.deleted_at`）：`GET /api/admin/trash`、`POST /api/admin/trash/:id/restore`、`DELETE /api/admin/trash/:id`、`POST /api/admin/trash/empty`。
+  - 对称目录树导出：`GET /api/admin/posts/export-tree`。
+  - 定时发布：调度器自动将到期 `status='scheduled'` 文章切换为 `published`。
+- **AIOps 与运维安全增强**：
+  - Token 按功能模块拆分统计（`byFeature`）与 80% 阈值 Webhook 每日预警。
+  - 周报趋势对比：`GET /api/admin/ai/weekly-summary`（本周 vs 上周 PV/错误/Token）。
+  - SSL 证书到期监控（零依赖 `node:tls`）：`GET/POST /api/admin/ssl/domains`、`GET /api/admin/ssl/check`、`DELETE /api/admin/ssl/domains/:id`。
+  - Docker Compose 常用模板库：`GET /api/admin/compose-templates`。
+  - Ansible-Lite 堡垒机脚本库：`GET/POST/DELETE /api/admin/bastion/scripts`。
+  - 个人 REST API Keys：`GET/POST/DELETE /api/admin/api-keys`。
+  - 在线登录会话设备管理与踢下线：`GET /api/admin/sessions`、`DELETE /api/admin/sessions/:id`。
+  - RBAC 多用户角色管理基础：`GET/POST/DELETE /api/admin/users`（`admin` / `ops` / `editor` / `viewer`）。
+  - 评论/留言本地敏感词与蜜罐反垃圾检测：`POST /api/admin/spam/check`。

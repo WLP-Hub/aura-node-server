@@ -113,7 +113,14 @@ export function getAiTokenStats() {
     ORDER BY id DESC
     LIMIT 15
   `).all();
-  return { ...quota, daily: daily.reverse(), recent };
+  const byFeature = db.prepare(`
+    SELECT feature, COALESCE(SUM(total_tokens), 0) AS totalTokens, COUNT(*) AS calls
+    FROM ai_token_usage
+    WHERE date_key = ?
+    GROUP BY feature
+    ORDER BY totalTokens DESC
+  `).all(quota.date);
+  return { ...quota, warn80: quota.limit > 0 && quota.pct >= 80 && !quota.exceeded, byFeature, daily: daily.reverse(), recent };
 }
 
 /** 调用 OpenAI 兼容 Chat Completions 接口（内置每日 Token 限额熔断与统计） */

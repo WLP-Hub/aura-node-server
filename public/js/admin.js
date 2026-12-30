@@ -1220,7 +1220,9 @@
           <input type="file" id="folder-md-input" webkitdirectory directory multiple hidden />
           <button class="btn small" id="btn-batch-import">批量导入 .md</button>
           <input type="file" id="batch-md-input" accept=".md,.markdown" multiple hidden />
+          <a class="btn small" href="/api/admin/posts/export-tree">目录树导出</a>
           <a class="btn small" href="/api/admin/posts/export-all">全站导出 JSON</a>
+          <button class="btn small" id="btn-open-trash">🗑️ 回收站</button>
           ${cntDraft > 0 ? `<button class="btn small" id="btn-clear-drafts" style="color:#ef4444;">清空草稿 (${cntDraft})</button>` : ''}
         </div>
       </div>
@@ -1459,6 +1461,53 @@
     };
 
     document.getElementById('btn-new-post').onclick = () => openPostEditor(null);
+    const btnOpenTrash = document.getElementById('btn-open-trash');
+    if (btnOpenTrash) btnOpenTrash.onclick = async () => {
+      const { items } = await api('/api/admin/trash');
+      const wrap = document.getElementById('post-editor-wrap');
+      wrap.innerHTML = `
+        <div class="card" style="padding:14px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px;flex-wrap:wrap;">
+            <h4 style="margin:0;">🗑️ 回收站（${items.length} 篇）</h4>
+            <div style="display:flex;gap:6px;">
+              ${items.length ? '<button class="btn small" id="tr-empty" style="color:#ef4444;">清空回收站</button>' : ''}
+              <button class="btn small" id="tr-close">关闭</button>
+            </div>
+          </div>
+          <div class="fixed-scroll-md">
+            ${items.map((t) => `<div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-bottom:1px solid rgba(148,163,184,.12);gap:8px;">
+              <span class="small"><strong>${esc(t.title)}</strong> <span class="muted">/${esc(t.slug)}</span></span>
+              <span style="display:flex;gap:6px;">
+                <button class="btn small" data-tr-restore="${t.id}">恢复</button>
+                <button class="btn small" data-tr-del="${t.id}" style="color:#ef4444;">彻底删除</button>
+              </span>
+            </div>`).join('') || '<p class="muted small">回收站为空。</p>'}
+          </div>
+        </div>`;
+      document.getElementById('tr-close').onclick = () => { wrap.innerHTML = ''; };
+      const emptyBtn = document.getElementById('tr-empty');
+      if (emptyBtn) emptyBtn.onclick = async () => {
+        if (!confirm('确认彻底清空回收站？此操作不可恢复。')) return;
+        const r = await api('/api/admin/trash/empty', { method: 'POST', body: JSON.stringify({ confirmed: true }) });
+        toast(`已清空 ${r.deleted} 篇`, 'ok');
+        renderPosts(el);
+      };
+      wrap.querySelectorAll('[data-tr-restore]').forEach((b) => {
+        b.onclick = async () => {
+          await api(`/api/admin/trash/${b.dataset.trRestore}/restore`, { method: 'POST' });
+          toast('已恢复文章 ✓', 'ok');
+          renderPosts(el);
+        };
+      });
+      wrap.querySelectorAll('[data-tr-del]').forEach((b) => {
+        b.onclick = async () => {
+          if (!confirm('确认彻底销毁该文章？')) return;
+          await api(`/api/admin/trash/${b.dataset.trDel}`, { method: 'DELETE' });
+          toast('已彻底删除', 'ok');
+          btnOpenTrash.click();
+        };
+      });
+    };
     const btnClearDrafts = document.getElementById('btn-clear-drafts');
     if (btnClearDrafts) btnClearDrafts.onclick = async () => {
       if (!confirm(`确认一键清空全部 ${cntDraft} 篇草稿？此操作不可恢复。`)) return;
@@ -2296,7 +2345,9 @@
           <button class="btn small" data-diag="audit">归因操作审计</button>
           <button class="btn small" id="btn-gen-report">生成并保存巡检日报</button>
           <button class="btn small" id="btn-ai-test">测试模型连通性</button>
+          <button type="button" class="btn small btn-primary" id="btn-v29-hub">✨ V2.9 扩展工作台</button>
         </div>
+        <div id="v29-hub-wrap" style="margin-top:12px;"></div>
       </div>
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px;margin-bottom:14px;">
         <div class="card" style="padding:14px;">
@@ -2411,6 +2462,82 @@
     document.getElementById('btn-ai-test').onclick = async () => {
       const r = await api('/api/admin/ai/test', { method: 'POST' });
       toast(r.message || r.reply || '连接成功', 'ok');
+    };
+    const v29Btn = document.getElementById('btn-v29-hub');
+    if (v29Btn) v29Btn.onclick = async () => {
+      const wrap = document.getElementById('v29-hub-wrap');
+      if (wrap.innerHTML.trim()) { wrap.innerHTML = ''; return; }
+      const [weekly, ssl, tpl, keys, sess, users] = await Promise.all([
+        api('/api/admin/ai/weekly-summary'),
+        api('/api/admin/ssl/domains'),
+        api('/api/admin/compose-templates'),
+        api('/api/admin/api-keys'),
+        api('/api/admin/sessions'),
+        api('/api/admin/users'),
+      ]);
+      wrap.innerHTML = `
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:12px;margin-top:8px;">
+          <div class="card" style="padding:12px;">
+            <h4 style="margin:0 0 8px;">📈 周报趋势对比</h4>
+            <div class="small">本周（${esc(weekly.currentWeek.range)}）：PV <b>${weekly.currentWeek.pv}</b> · 错误 <b>${weekly.currentWeek.errors}</b> · Token <b>${weekly.currentWeek.tokens}</b></div>
+            <div class="small muted">上周（${esc(weekly.previousWeek.range)}）：PV ${weekly.previousWeek.pv} · 错误 ${weekly.previousWeek.errors} · Token ${weekly.previousWeek.tokens}</div>
+          </div>
+          <div class="card" style="padding:12px;">
+            <h4 style="margin:0 0 8px;">🔐 SSL 证书监控（${(ssl.domains || []).length}）</h4>
+            <form id="v29-ssl-form" style="display:flex;gap:6px;margin-bottom:6px;">
+              <input name="host" placeholder="example.com" required style="padding:4px 8px;font-size:12px;" />
+              <button class="btn small btn-primary">检测</button>
+            </form>
+            <div class="small">${(ssl.domains || []).map((d) => `<div style="display:flex;justify-content:space-between;padding:2px 0;"><span>${esc(d.host)}</span><span class="mono">${d.last_days_left ?? '-'} 天</span></div>`).join('') || '<span class="muted">暂无监测域名</span>'}</div>
+          </div>
+          <div class="card" style="padding:12px;">
+            <h4 style="margin:0 0 8px;">🐳 Compose 模板库</h4>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              ${(tpl.templates || []).map((t) => `<button type="button" class="btn small" data-copy-tpl="${esc(t.id)}">${esc(t.name)}</button>`).join('')}
+            </div>
+          </div>
+          <div class="card" style="padding:12px;">
+            <h4 style="margin:0 0 8px;">🔑 REST API Keys（${(keys.keys || []).length}）</h4>
+            <form id="v29-ak-form" style="display:flex;gap:6px;margin-bottom:6px;">
+              <input name="name" placeholder="用途名称" required style="padding:4px 8px;font-size:12px;" />
+              <select name="scope" style="width:auto;padding:4px 6px;"><option value="read">read</option><option value="write">write</option><option value="admin">admin</option></select>
+              <button class="btn small btn-primary">生成</button>
+            </form>
+            <div class="small">${(keys.keys || []).map((k) => `<div style="display:flex;justify-content:space-between;padding:2px 0;"><code>${esc(k.key_prefix)}… (${esc(k.scope)})</code><button class="btn small" data-del-ak="${k.id}" style="min-height:22px;padding:0 6px;color:#ef4444;">撤</button></div>`).join('') || '<span class="muted">暂无 API Key</span>'}</div>
+          </div>
+          <div class="card" style="padding:12px;">
+            <h4 style="margin:0 0 8px;">💻 在线登录会话（${(sess.sessions || []).length}）</h4>
+            <div class="small" style="max-height:110px;overflow-y:auto;">
+              ${(sess.sessions || []).map((s) => `<div style="display:flex;justify-content:space-between;padding:2px 0;gap:6px;"><span>${esc(s.ip || '-')}</span><button class="btn small" data-kick-sess="${s.id}" style="min-height:22px;padding:0 6px;color:#ef4444;">踢下线</button></div>`).join('')}
+            </div>
+          </div>
+          <div class="card" style="padding:12px;">
+            <h4 style="margin:0 0 8px;">👥 RBAC 用户（${(users.users || []).length}）</h4>
+            <div class="small">
+              ${(users.users || []).map((u) => `<div style="display:flex;justify-content:space-between;padding:2px 0;"><span>${esc(u.username)} <span class="badge small">${esc(u.role || 'admin')}</span></span><span class="muted">${esc(u.display_name || '')}</span></div>`).join('')}
+            </div>
+          </div>
+        </div>`;
+      wrap.querySelectorAll('[data-copy-tpl]').forEach((b) => {
+        b.onclick = () => {
+          const hit = (tpl.templates || []).find((x) => x.id === b.dataset.copyTpl);
+          if (hit) window.auraCopy(hit.yaml, `已复制 ${hit.name} Compose 模板 ✓`);
+        };
+      });
+      document.getElementById('v29-ssl-form').onsubmit = async (e) => {
+        e.preventDefault();
+        const r = await api('/api/admin/ssl/domains', { method: 'POST', body: JSON.stringify({ host: e.target.host.value }) });
+        toast(r.cert?.ok ? `${r.cert.host} 剩余 ${r.cert.daysLeft} 天` : `检测失败：${r.cert?.error}`, r.cert?.ok ? 'ok' : 'err');
+        wrap.innerHTML = ''; v29Btn.click();
+      };
+      document.getElementById('v29-ak-form').onsubmit = async (e) => {
+        e.preventDefault();
+        const r = await api('/api/admin/api-keys', { method: 'POST', body: JSON.stringify({ name: e.target.name.value, scope: e.target.scope.value }) });
+        window.auraCopy(r.apiKey, `已生成并复制 API Key：${r.prefix}…`);
+        wrap.innerHTML = ''; v29Btn.click();
+      };
+      wrap.querySelectorAll('[data-del-ak]').forEach((b) => { b.onclick = async () => { await api(`/api/admin/api-keys/${b.dataset.delAk}`, { method: 'DELETE' }); wrap.innerHTML = ''; v29Btn.click(); }; });
+      wrap.querySelectorAll('[data-kick-sess]').forEach((b) => { b.onclick = async () => { await api(`/api/admin/sessions/${b.dataset.kickSess}`, { method: 'DELETE' }); toast('已踢下线', 'ok'); wrap.innerHTML = ''; v29Btn.click(); }; });
     };
     document.getElementById('act-backup').onclick = async () => {
       if (!confirm('确认立即创建数据库快照备份？')) return;

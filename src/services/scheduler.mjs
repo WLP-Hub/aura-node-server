@@ -7,12 +7,13 @@ import {
   pruneOldLogs,
   recordAuditLog,
 } from '../db.mjs';
-import { collectOpsContext, runOpsDiagnosis } from './ai.mjs';
+import { checkAiTokenQuota, collectOpsContext, runOpsDiagnosis } from './ai.mjs';
 import { sendWebhook } from './webhook.mjs';
 
 let timer = null;
 let lastReportDay = '';
 let lastBackupDay = '';
+let lastTokenWarnDay = '';
 
 /** 生成并持久化一条 AI 巡检报告，可选推送 Webhook */
 export async function generateAndSaveReport(reportType = 'daily', notify = false) {
@@ -151,6 +152,30 @@ async function tick() {
 
     // 1. 检测异常流量告警规则
     await evaluateAlertRules();
+
+    // 1.5 定时发布：将到期 scheduled 文章自动切换为 published
+    try {
+      const db = getDB();
+      const nowStr = localISO(now);
+      const due = db.prepare("SELECT id, title, slug FROM posts WHERE status = 'scheduled' AND publish_at IS NOT NULL AND publish_at != '' AND publish_at <= ? AND (deleted_at IS NULL OR deleted_at = '')").all(nowStr);
+      for (const p of due) {
+        db.prepare("UPDATE posts SET status = 'published', updated_at = ? WHERE id = ?").run(nowStr, p.id);
+        recordAuditLog({ operator: 'scheduler', module: 'posts', action: 'scheduled_publish', detail: { id: p.id, title: p.title, slug: p.slug } });
+      }
+    } catch {}
+
+    // 1.8 AI Token 80% 预警推送（每天最多触发一次）
+    try {
+      const quota = checkAiTokenQuota();
+      if (quota.limit > 0 && quota.pct >= 80 && lastTokenWarnDay !== today) {
+        lastTokenWarnDay = today;
+        await sendWebhook({
+          title: `AI Token 用量预警（${quota.pct}%）`,
+          content: `今日已消耗 ${quota.used} / ${quota.limit} tokens（调用 ${quota.calls} 次）。达到 100% 后将自动切换为离线规则引擎。`,
+          level: quota.exceeded ? 'critical' : 'warn',
+        }).catch(() => {});
+      }
+    } catch {}
 
     // 2. AI 每日定时巡检日报
     if (settings['ops.reportEnabled'] === 'true') {

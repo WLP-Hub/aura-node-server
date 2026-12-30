@@ -43,6 +43,7 @@ import { getSystemStatus, markRequest } from './services/monitor.mjs';
 import { AI_PRESETS, callLLM, collectOpsContext, getAiTokenStats, hasLiveLLM, runKnowledgeQA, runOpsDiagnosis } from './services/ai.mjs';
 import { AI_TOOL_DEFS, executeAiTool, getAutonomyMode, runAIOpsAgent } from './services/aiAgent.mjs';
 import { IGNORE_IMPORT_DIRS, fallbackClassifyPost, resolveFolderRule } from './services/importRules.mjs';
+import { COMPOSE_TEMPLATES, buildKnowledgeGraph, checkSpamContent, checkSslCert, generatePostQuiz, getWeeklyTrendReport } from './services/v29.mjs';
 import { sendWebhook } from './services/webhook.mjs';
 import { getDashboardStats } from './services/stats.mjs';
 import { generateAndSaveReport, startScheduler, stopScheduler } from './services/scheduler.mjs';
@@ -54,8 +55,10 @@ import {
   renderAboutPage,
   renderAdminPage,
   renderArchivePage,
+  renderBookmarksPage,
   renderCustomPage,
   renderErrorPage,
+  renderGraphPage,
   renderGuestbookPage,
   renderHomePage,
   renderLayout,
@@ -64,6 +67,7 @@ import {
   renderPostPage,
   renderQAPage,
   renderSeriesPage,
+  renderSeriesPrintPage,
   renderToolsPage,
   renderWikiPage,
 } from './templates/pages.mjs';
@@ -723,6 +727,60 @@ async function handleRequest(req, res) {
       return finishLog();
     }
 
+    if (method === 'GET' && (pathname === '/graph' || pathname === '/graph/')) {
+      bytesSent = sendHtml(res, 200, renderGraphPage({ settings }));
+      return finishLog();
+    }
+    if (method === 'GET' && (pathname === '/bookmarks' || pathname === '/bookmarks/')) {
+      bytesSent = sendHtml(res, 200, renderBookmarksPage({ settings }));
+      return finishLog();
+    }
+    if (method === 'GET' && pathname === '/api/graph') {
+      bytesSent = sendJson(res, 200, buildKnowledgeGraph());
+      return finishLog();
+    }
+    const serPrintMatch = pathname.match(/^\/series\/([^/]+)\/print\/?$/);
+    if (method === 'GET' && serPrintMatch) {
+      const slug = decodeURIComponent(serPrintMatch[1]);
+      const series = db.prepare('SELECT * FROM series WHERE slug = ?').get(slug);
+      if (!series) {
+        bytesSent = sendHtml(res, 404, renderErrorPage({ settings, status: 404, reqPath: pathname, requestId }));
+        return finishLog();
+      }
+      const posts = db.prepare("SELECT * FROM posts WHERE series_id = ? AND status = 'published' AND (deleted_at IS NULL OR deleted_at = '') ORDER BY series_order ASC, id ASC").all(series.id);
+      bytesSent = sendHtml(res, 200, renderSeriesPrintPage({ settings, series, posts }));
+      return finishLog();
+    }
+    const serExportMatch = pathname.match(/^\/api\/series\/([^/]+)\/export-md$/);
+    if (method === 'GET' && serExportMatch) {
+      const slug = decodeURIComponent(serExportMatch[1]);
+      const series = db.prepare('SELECT * FROM series WHERE slug = ?').get(slug);
+      if (!series) {
+        bytesSent = sendJson(res, 404, { error: '专栏不存在' });
+        return finishLog();
+      }
+      const posts = db.prepare("SELECT title, content_md FROM posts WHERE series_id = ? AND status = 'published' AND (deleted_at IS NULL OR deleted_at = '') ORDER BY series_order ASC, id ASC").all(series.id);
+      const merged = `# ${series.name}\n\n${posts.map((p, i) => `## ${i + 1}. ${p.title}\n\n${p.content_md}`).join('\n\n---\n\n')}`;
+      res.writeHead(200, {
+        'Content-Type': 'text/markdown; charset=utf-8',
+        'Content-Disposition': `attachment; filename="${encodeURIComponent(series.slug)}.md"`,
+      });
+      res.end(merged);
+      bytesSent = Buffer.byteLength(merged);
+      return finishLog();
+    }
+    const quizMatch = pathname.match(/^\/api\/posts\/([^/]+)\/quiz$/);
+    if (method === 'POST' && quizMatch) {
+      const slug = decodeURIComponent(quizMatch[1]);
+      const post = db.prepare("SELECT title, content_md FROM posts WHERE slug = ? AND status = 'published'").get(slug);
+      if (!post) {
+        bytesSent = sendJson(res, 404, { error: '文章不存在' });
+        return finishLog();
+      }
+      bytesSent = sendJson(res, 200, { ok: true, ...(await generatePostQuiz(post)) });
+      return finishLog();
+    }
+
     // 自定义单页 CMS（/p/:slug/）
     const cpMatch = pathname.match(/^\/p\/([^/]+)\/?$/);
     if (method === 'GET' && cpMatch) {
@@ -1051,9 +1109,10 @@ async function handleRequest(req, res) {
         const today = localDateKey();
         const status = getSystemStatus();
         const summary = {
-          posts: db.prepare('SELECT COUNT(*) AS c FROM posts').get().c,
-          published: db.prepare("SELECT COUNT(*) AS c FROM posts WHERE status = 'published'").get().c,
-          drafts: db.prepare("SELECT COUNT(*) AS c FROM posts WHERE status = 'draft'").get().c,
+          posts: db.prepare("SELECT COUNT(*) AS c FROM posts WHERE (deleted_at IS NULL OR deleted_at = '')").get().c,
+          published: db.prepare("SELECT COUNT(*) AS c FROM posts WHERE status = 'published' AND (deleted_at IS NULL OR deleted_at = '')").get().c,
+          drafts: db.prepare("SELECT COUNT(*) AS c FROM posts WHERE status = 'draft' AND (deleted_at IS NULL OR deleted_at = '')").get().c,
+          trash: db.prepare("SELECT COUNT(*) AS c FROM posts WHERE deleted_at IS NOT NULL AND deleted_at != ''").get().c,
           views: db.prepare('SELECT COALESCE(SUM(views), 0) AS s FROM posts').get().s,
           commentsPending: db.prepare("SELECT COUNT(*) AS c FROM comments WHERE status = 'pending'").get().c,
           linksPending: db.prepare("SELECT COUNT(*) AS c FROM links WHERE status = 'pending'").get().c,
@@ -1765,6 +1824,207 @@ async function handleRequest(req, res) {
       }
 
       // 统计大屏数据
+      // ====== v2.9.0 新增管理接口合集 ======
+      // 1) 文章回收站（软删除 / 恢复 / 彻底销毁）
+      if (method === 'GET' && pathname === '/api/admin/trash') {
+        const rows = db.prepare("SELECT id, slug, title, status, deleted_at FROM posts WHERE deleted_at IS NOT NULL AND deleted_at != '' ORDER BY deleted_at DESC").all();
+        bytesSent = sendJson(res, 200, { items: rows });
+        return finishLog();
+      }
+      const trashRestoreMatch = pathname.match(/^\/api\/admin\/trash\/(\d+)\/restore$/);
+      if (method === 'POST' && trashRestoreMatch) {
+        db.prepare("UPDATE posts SET deleted_at = '' WHERE id = ?").run(Number(trashRestoreMatch[1]));
+        recordAuditLog({ operator: user.username, module: 'trash', action: 'restore', detail: { id: trashRestoreMatch[1] }, ip });
+        bytesSent = sendJson(res, 200, { ok: true });
+        return finishLog();
+      }
+      const trashDelMatch = pathname.match(/^\/api\/admin\/trash\/(\d+)$/);
+      if (method === 'DELETE' && trashDelMatch) {
+        const pid = Number(trashDelMatch[1]);
+        db.prepare('DELETE FROM post_tags WHERE post_id = ?').run(pid);
+        db.prepare('DELETE FROM comments WHERE post_id = ?').run(pid);
+        db.prepare('DELETE FROM posts WHERE id = ?').run(pid);
+        bytesSent = sendJson(res, 200, { ok: true });
+        return finishLog();
+      }
+      if (method === 'POST' && pathname === '/api/admin/trash/empty') {
+        const body = await readJsonBody(req);
+        if (body.confirmed !== true) { bytesSent = sendJson(res, 400, { error: '清空回收站需要 confirmed: true' }); return finishLog(); }
+        db.prepare("DELETE FROM post_tags WHERE post_id IN (SELECT id FROM posts WHERE deleted_at IS NOT NULL AND deleted_at != '')").run();
+        db.prepare("DELETE FROM comments WHERE post_id IN (SELECT id FROM posts WHERE deleted_at IS NOT NULL AND deleted_at != '')").run();
+        const deleted = db.prepare("DELETE FROM posts WHERE deleted_at IS NOT NULL AND deleted_at != ''").run().changes;
+        recordAuditLog({ operator: user.username, module: 'trash', action: 'empty', detail: { deleted }, ip });
+        bytesSent = sendJson(res, 200, { ok: true, deleted });
+        return finishLog();
+      }
+
+      // 2) 按目录结构树导出全站文章 JSON（支持对称双向迁移）
+      if (method === 'GET' && pathname === '/api/admin/posts/export-tree') {
+        const rows = db.prepare(`
+          SELECT p.slug, p.title, p.summary, p.content_md, p.series_order, p.status, c.name AS category_name, s.name AS series_name
+          FROM posts p
+          LEFT JOIN categories c ON c.id = p.category_id
+          LEFT JOIN series s ON s.id = p.series_id
+          WHERE (p.deleted_at IS NULL OR p.deleted_at = '')
+          ORDER BY c.name ASC, s.name ASC, p.series_order ASC, p.id ASC
+        `).all();
+        const files = rows.map((r) => {
+          const cat = r.category_name || '未分类';
+          const ser = r.series_name ? `${r.series_name}/` : '';
+          const ord = r.series_order ? `${String(r.series_order).padStart(2, '0')}-` : '';
+          return { path: `${cat}/${ser}${ord}${r.title}.md`, title: r.title, status: r.status, content_md: r.content_md };
+        });
+        bytesSent = sendJson(res, 200, { version: '2.9.0', exportedAt: localISO(), count: files.length, files });
+        return finishLog();
+      }
+
+      // 3) AI 周报对比统计（本周 vs 上周）
+      if (method === 'GET' && pathname === '/api/admin/ai/weekly-summary') {
+        bytesSent = sendJson(res, 200, { ok: true, ...getWeeklyTrendReport() });
+        return finishLog();
+      }
+
+      // 4) SSL 证书到期检测与监控列表
+      if (pathname === '/api/admin/ssl/domains') {
+        if (method === 'GET') {
+          bytesSent = sendJson(res, 200, { domains: db.prepare('SELECT * FROM ssl_domains ORDER BY id DESC').all() });
+          return finishLog();
+        }
+        if (method === 'POST') {
+          const body = await readJsonBody(req);
+          const host = String(body.host || '').trim().replace(/^https?:\/\//i, '').split('/')[0];
+          const port = Number(body.port) || 443;
+          if (!host) { bytesSent = sendJson(res, 400, { error: '请输入域名' }); return finishLog(); }
+          const resCert = await checkSslCert(host, port);
+          db.prepare('INSERT OR REPLACE INTO ssl_domains (host, port, note, last_days_left, last_checked_at, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(
+            host, port, String(body.note || ''), resCert.ok ? resCert.daysLeft : null, localISO(), localISO()
+          );
+          bytesSent = sendJson(res, 201, { ok: true, cert: resCert });
+          return finishLog();
+        }
+      }
+      if (method === 'GET' && pathname === '/api/admin/ssl/check') {
+        const host = parsedUrl.searchParams.get('host') || '';
+        const port = Number(parsedUrl.searchParams.get('port')) || 443;
+        bytesSent = sendJson(res, 200, await checkSslCert(host, port));
+        return finishLog();
+      }
+      const sslDel = pathname.match(/^\/api\/admin\/ssl\/domains\/(\d+)$/);
+      if (method === 'DELETE' && sslDel) {
+        db.prepare('DELETE FROM ssl_domains WHERE id = ?').run(Number(sslDel[1]));
+        bytesSent = sendJson(res, 200, { ok: true });
+        return finishLog();
+      }
+
+      // 5) Docker Compose 模板库
+      if (method === 'GET' && pathname === '/api/admin/compose-templates') {
+        bytesSent = sendJson(res, 200, { templates: COMPOSE_TEMPLATES });
+        return finishLog();
+      }
+
+      // 6) Ansible-Lite 堡垒机脚本库
+      if (pathname === '/api/admin/bastion/scripts') {
+        if (method === 'GET') {
+          bytesSent = sendJson(res, 200, { scripts: db.prepare('SELECT * FROM ops_scripts ORDER BY id DESC').all() });
+          return finishLog();
+        }
+        if (method === 'POST') {
+          const body = await readJsonBody(req);
+          const name = String(body.name || '').trim();
+          const content = String(body.content || '').trim();
+          if (!name || !content) { bytesSent = sendJson(res, 400, { error: '脚本名和内容不能为空' }); return finishLog(); }
+          const info = db.prepare('INSERT INTO ops_scripts (name, description, content, created_at) VALUES (?, ?, ?, ?)').run(
+            name, String(body.description || ''), content, localISO()
+          );
+          bytesSent = sendJson(res, 201, { ok: true, id: Number(info.lastInsertRowid) });
+          return finishLog();
+        }
+      }
+      const scrDel = pathname.match(/^\/api\/admin\/bastion\/scripts\/(\d+)$/);
+      if (method === 'DELETE' && scrDel) {
+        db.prepare('DELETE FROM ops_scripts WHERE id = ?').run(Number(scrDel[1]));
+        bytesSent = sendJson(res, 200, { ok: true });
+        return finishLog();
+      }
+
+      // 7) 个人 REST API Keys 管理
+      if (pathname === '/api/admin/api-keys') {
+        if (method === 'GET') {
+          bytesSent = sendJson(res, 200, { keys: db.prepare('SELECT id, name, key_prefix, scope, created_by, last_used_at, expires_at, created_at FROM api_keys ORDER BY id DESC').all() });
+          return finishLog();
+        }
+        if (method === 'POST') {
+          const body = await readJsonBody(req);
+          const name = String(body.name || '').trim();
+          if (!name) { bytesSent = sendJson(res, 400, { error: '请填写 Key 名称' }); return finishLog(); }
+          const rawKey = `aura_${crypto.randomBytes(20).toString('hex')}`;
+          const prefix = rawKey.slice(0, 12);
+          const scope = ['read', 'write', 'admin'].includes(body.scope) ? body.scope : 'read';
+          db.prepare('INSERT INTO api_keys (name, key_hash, key_prefix, scope, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(
+            name, hashToken(rawKey), prefix, scope, user.username, localISO()
+          );
+          recordAuditLog({ operator: user.username, module: 'security', action: 'create_api_key', detail: { name, scope }, ip });
+          bytesSent = sendJson(res, 201, { ok: true, apiKey: rawKey, prefix, scope });
+          return finishLog();
+        }
+      }
+      const akDel = pathname.match(/^\/api\/admin\/api-keys\/(\d+)$/);
+      if (method === 'DELETE' && akDel) {
+        db.prepare('DELETE FROM api_keys WHERE id = ?').run(Number(akDel[1]));
+        bytesSent = sendJson(res, 200, { ok: true });
+        return finishLog();
+      }
+
+      // 8) 在线登录会话设备管理（查看与踢下线）
+      if (method === 'GET' && pathname === '/api/admin/sessions') {
+        const rows = db.prepare('SELECT id, user_id, ip, ua, expires_at, created_at FROM sessions ORDER BY id DESC LIMIT 50').all();
+        bytesSent = sendJson(res, 200, { sessions: rows });
+        return finishLog();
+      }
+      const sessDel = pathname.match(/^\/api\/admin\/sessions\/(\d+)$/);
+      if (method === 'DELETE' && sessDel) {
+        db.prepare('DELETE FROM sessions WHERE id = ?').run(Number(sessDel[1]));
+        recordAuditLog({ operator: user.username, module: 'security', action: 'kick_session', detail: { id: sessDel[1] }, ip });
+        bytesSent = sendJson(res, 200, { ok: true });
+        return finishLog();
+      }
+
+      // 9) RBAC 多用户管理基础
+      if (pathname === '/api/admin/users') {
+        if (method === 'GET') {
+          bytesSent = sendJson(res, 200, { users: db.prepare('SELECT id, username, display_name, role, created_at FROM users ORDER BY id ASC').all() });
+          return finishLog();
+        }
+        if (method === 'POST') {
+          const body = await readJsonBody(req);
+          const uname = String(body.username || '').trim();
+          const pwd = String(body.password || '');
+          const role = ['admin', 'ops', 'editor', 'viewer'].includes(body.role) ? body.role : 'viewer';
+          if (!uname || pwd.length < 6) { bytesSent = sendJson(res, 400, { error: '用户名不能为空且密码至少 6 位' }); return finishLog(); }
+          const { hash, salt } = hashPassword(pwd);
+          db.prepare('INSERT INTO users (username, password_hash, salt, display_name, role, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(
+            uname, hash, salt, String(body.display_name || uname), role, localISO()
+          );
+          recordAuditLog({ operator: user.username, module: 'rbac', action: 'create_user', detail: { uname, role }, ip });
+          bytesSent = sendJson(res, 201, { ok: true });
+          return finishLog();
+        }
+      }
+      const usrDel = pathname.match(/^\/api\/admin\/users\/(\d+)$/);
+      if (method === 'DELETE' && usrDel) {
+        if (Number(usrDel[1]) === user.id) { bytesSent = sendJson(res, 400, { error: '不能删除当前登录账号' }); return finishLog(); }
+        db.prepare('DELETE FROM users WHERE id = ?').run(Number(usrDel[1]));
+        bytesSent = sendJson(res, 200, { ok: true });
+        return finishLog();
+      }
+
+      // 10) 反垃圾检测辅助端点
+      if (method === 'POST' && pathname === '/api/admin/spam/check') {
+        const body = await readJsonBody(req);
+        bytesSent = sendJson(res, 200, checkSpamContent(body.text || '', body.honeypot || ''));
+        return finishLog();
+      }
+
       if (method === 'GET' && pathname === '/api/admin/stats') {
         bytesSent = sendJson(res, 200, getDashboardStats());
         return finishLog();

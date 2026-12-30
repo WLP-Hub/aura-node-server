@@ -354,6 +354,36 @@ export function initDB() {
       updated_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS api_keys (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      key_hash TEXT UNIQUE NOT NULL,
+      key_prefix TEXT NOT NULL,
+      scope TEXT NOT NULL DEFAULT 'read',
+      created_by TEXT DEFAULT 'admin',
+      last_used_at TEXT,
+      expires_at TEXT,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS ops_scripts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      description TEXT DEFAULT '',
+      content TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS ssl_domains (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      host TEXT UNIQUE NOT NULL,
+      port INTEGER NOT NULL DEFAULT 443,
+      note TEXT DEFAULT '',
+      last_days_left INTEGER,
+      last_checked_at TEXT,
+      created_at TEXT NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS short_links (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       code TEXT UNIQUE NOT NULL,
@@ -516,6 +546,14 @@ function ensureAccessLogColumns(db) {
   const hostCols = new Set(db.prepare('PRAGMA table_info(hosts)').all().map((c) => c.name));
   if (!hostCols.has('group_name')) {
     db.exec("ALTER TABLE hosts ADD COLUMN group_name TEXT NOT NULL DEFAULT '默认分组';");
+  }
+  const postCols = new Set(db.prepare('PRAGMA table_info(posts)').all().map((c) => c.name));
+  if (!postCols.has('deleted_at')) {
+    db.exec("ALTER TABLE posts ADD COLUMN deleted_at TEXT DEFAULT '';");
+  }
+  const userCols = new Set(db.prepare('PRAGMA table_info(users)').all().map((c) => c.name));
+  if (!userCols.has('role')) {
+    db.exec("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'admin';");
   }
   const existing = new Set(db.prepare('PRAGMA table_info(access_logs)').all().map((c) => c.name));
   const extraCols = [

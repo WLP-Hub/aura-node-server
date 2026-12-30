@@ -21,7 +21,9 @@ export function renderLayout({ title, description = '', settings = {}, activeNav
   const navItems = [
     { href: '/', label: '首页', en: 'Home' },
     { href: '/series/', label: '专栏', en: 'Series' },
+    { href: '/graph/', label: '图谱', en: 'Graph' },
     { href: '/archive/', label: '归档', en: 'Archive' },
+    { href: '/bookmarks/', label: '收藏', en: 'Saved' },
     { href: '/links/', label: '友链', en: 'Links' },
     { href: '/guestbook/', label: '留言板', en: 'Guestbook' },
     { href: '/nav/', label: '导航', en: 'Nav' },
@@ -1026,6 +1028,154 @@ export function renderAdminPage({ settings }) {
     settings,
     activeNav: '/admin/',
     bodyHtml,
-    extraScript: '<script src="/js/admin.js?v=20261230ad"></script>',
+    extraScript: '<script src="/js/admin.js?v=20261230v29"></script>',
   });
+}
+
+
+/** 知识图谱页面（/graph/）— 交互式 SVG 节点图，展示双向链接与专栏关系 */
+export function renderGraphPage({ settings }) {
+  const bodyHtml = `
+    <div class="card" style="padding:20px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px;">
+        <div>
+          <h1 style="margin:0;font-size:24px;">🕸️ 知识图谱</h1>
+          <p class="muted small" style="margin:4px 0 0;">自动解析文章 <code>[[双向链接]]</code> 与专栏结构，点击任意节点直达文章。</p>
+        </div>
+        <span id="graph-stats" class="badge small">加载中…</span>
+      </div>
+      <div style="border:1px solid var(--border);border-radius:14px;background:color-mix(in srgb, var(--bg) 80%, var(--card));overflow:hidden;">
+        <svg id="knowledge-svg" viewBox="0 0 960 560" style="width:100%;height:540px;display:block;"></svg>
+      </div>
+    </div>`;
+  const extraScript = `<script>
+    fetch('/api/graph').then(function(r){ return r.json(); }).then(function(d){
+      var nodes = d.nodes || [];
+      var edges = d.edges || [];
+      var st = document.getElementById('graph-stats');
+      if (st) st.textContent = nodes.length + ' 篇文章 · ' + edges.length + ' 条关联';
+      var svg = document.getElementById('knowledge-svg');
+      if (!svg || !nodes.length) return;
+      var W = 960, H = 560, cx = W / 2, cy = H / 2;
+      var groups = {};
+      nodes.forEach(function(n){ groups[n.group] = (groups[n.group] || 0) + 1; });
+      var gNames = Object.keys(groups);
+      var colors = ['#816cf8','#48b5f9','#10d6f2','#10b981','#f59e0b','#ec4899','#6366f1','#14b8a6'];
+      var pos = {};
+      nodes.forEach(function(n, i){
+        var gi = Math.max(0, gNames.indexOf(n.group));
+        var ring = 140 + (gi % 3) * 78;
+        var ang = (i / Math.max(1, nodes.length)) * Math.PI * 2 + gi * 0.4;
+        pos[n.id] = { x: cx + Math.cos(ang) * ring * 1.35, y: cy + Math.sin(ang) * ring * 0.85, c: colors[gi % colors.length] };
+      });
+      var ns = 'http://www.w3.org/2000/svg';
+      edges.forEach(function(e){
+        var a = pos[e.source], b = pos[e.target];
+        if (!a || !b) return;
+        var line = document.createElementNS(ns, 'line');
+        line.setAttribute('x1', a.x); line.setAttribute('y1', a.y);
+        line.setAttribute('x2', b.x); line.setAttribute('y2', b.y);
+        line.setAttribute('stroke', e.type === 'wikilink' ? '#816cf8' : 'rgba(148,163,184,0.45)');
+        line.setAttribute('stroke-width', e.type === 'wikilink' ? '2' : '1');
+        svg.appendChild(line);
+      });
+      nodes.forEach(function(n){
+        var p = pos[n.id];
+        var g = document.createElementNS(ns, 'g');
+        g.style.cursor = 'pointer';
+        var c = document.createElementNS(ns, 'circle');
+        c.setAttribute('cx', p.x); c.setAttribute('cy', p.y); c.setAttribute('r', '7');
+        c.setAttribute('fill', p.c); c.setAttribute('stroke', '#fff'); c.setAttribute('stroke-width', '1.5');
+        var t = document.createElementNS(ns, 'text');
+        t.setAttribute('x', p.x + 10); t.setAttribute('y', p.y + 4);
+        t.setAttribute('font-size', '11'); t.setAttribute('fill', 'currentColor');
+        t.textContent = n.title.length > 14 ? n.title.slice(0, 14) + '…' : n.title;
+        g.appendChild(c); g.appendChild(t);
+        g.addEventListener('click', function(){ location.href = '/blog/' + encodeURIComponent(n.id) + '/'; });
+        svg.appendChild(g);
+      });
+    });
+  </script>`;
+  return renderLayout({ title: '知识图谱', settings, activeNav: '/graph/', bodyHtml, extraScript });
+}
+
+/** 我的收藏与阅读进度页（/bookmarks/） */
+export function renderBookmarksPage({ settings }) {
+  const bodyHtml = `
+    <div class="card" style="max-width:860px;margin:0 auto;padding:24px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:14px;">
+        <div>
+          <h1 style="margin:0;font-size:24px;">🔖 我的收藏与学习进度</h1>
+          <p class="muted small" style="margin:4px 0 0;">数据保存在当前浏览器本地，无账号也可随时跟踪教程阅读进度。</p>
+        </div>
+        <button type="button" class="btn small" id="bm-clear-btn">清空本地记录</button>
+      </div>
+      <div id="bm-stats" class="badge small" style="margin-bottom:14px;">统计中…</div>
+      <div id="bm-list" style="display:grid;gap:10px;"></div>
+    </div>`;
+  const extraScript = `<script>
+    (function(){
+      var readMap = {};
+      var saved = [];
+      try { readMap = JSON.parse(localStorage.getItem('aura_read_progress') || '{}'); } catch(e){}
+      try { saved = JSON.parse(localStorage.getItem('aura_bookmarks') || '[]'); } catch(e){}
+      var readKeys = Object.keys(readMap).filter(function(k){ return readMap[k]; });
+      document.getElementById('bm-stats').textContent = '已标记已读 ' + readKeys.length + ' 篇 · 本地收藏 ' + saved.length + ' 篇';
+      var list = document.getElementById('bm-list');
+      if (!readKeys.length && !saved.length) {
+        list.innerHTML = '<div class="muted small" style="padding:20px;text-align:center;">暂无收藏或已读记录，去 <a href="/series/">专栏</a> 开始学习吧！</div>';
+      } else {
+        var html = '';
+        readKeys.forEach(function(slug){
+          html += '<a class="card card-hover" style="padding:12px 16px;display:flex;justify-content:space-between;align-items:center;text-decoration:none;color:inherit;" href="/blog/' + encodeURIComponent(slug) + '/"><span>✅ ' + slug.replace(/</g,'&lt;') + '</span><span class="badge small">已读</span></a>';
+        });
+        saved.forEach(function(it){
+          html += '<a class="card card-hover" style="padding:12px 16px;display:flex;justify-content:space-between;align-items:center;text-decoration:none;color:inherit;" href="/blog/' + encodeURIComponent(it.slug || it) + '/"><span>⭐ ' + String(it.title || it.slug || it).replace(/</g,'&lt;') + '</span><span class="badge small">收藏</span></a>';
+        });
+        list.innerHTML = html;
+      }
+      document.getElementById('bm-clear-btn').onclick = function(){
+        if (!confirm('确认清空本地收藏与阅读进度记录？')) return;
+        localStorage.removeItem('aura_read_progress');
+        localStorage.removeItem('aura_bookmarks');
+        location.reload();
+      };
+    })();
+  </script>`;
+  return renderLayout({ title: '我的收藏', settings, activeNav: '/bookmarks/', bodyHtml, extraScript });
+}
+
+/** 专栏打印 / PDF 电子书合集视图（/series/:slug/print/） */
+export function renderSeriesPrintPage({ settings, series, posts }) {
+  const sections = posts.map((p, idx) => {
+    const { html } = renderMarkdown(p.content_md || '');
+    return `<section style="page-break-before:${idx === 0 ? 'auto' : 'always'};margin-bottom:32px;">
+      <h2 style="border-bottom:2px solid var(--accent);padding-bottom:6px;">${idx + 1}. ${escapeHtml(p.title)}</h2>
+      <div class="prose">${html}</div>
+    </section>`;
+  }).join('');
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <title>${escapeHtml(series.name)} · 打印/PDF 合集</title>
+  <link rel="stylesheet" href="/css/app.css?v=20261230h" />
+  <style>
+    @media print { .no-print { display: none !important; } body { background: #fff !important; color: #000 !important; } }
+    body { padding: 28px; max-width: 900px; margin: 0 auto; background: #fff; color: #111; }
+  </style>
+</head>
+<body>
+  <div class="no-print" style="display:flex;justify-content:space-between;align-items:center;margin-bottom:20px;padding:12px 16px;border-radius:12px;background:#f4f6fb;">
+    <strong>📚 《${escapeHtml(series.name)}》合集（共 ${posts.length} 篇）</strong>
+    <div style="display:flex;gap:8px;">
+      <a class="btn small" href="/api/series/${encodeURIComponent(series.slug)}/export-md">下载合并 .md</a>
+      <button class="btn btn-primary small" onclick="window.print()">打印 / 导出 PDF</button>
+    </div>
+  </div>
+  <h1 style="margin:0 0 8px;">${escapeHtml(series.name)}</h1>
+  <p style="color:#555;margin:0 0 24px;">${escapeHtml(series.description || settings['site.title'] || 'AURA NODE')} · 共 ${posts.length} 篇章节</p>
+  ${sections}
+</body>
+</html>`;
 }
