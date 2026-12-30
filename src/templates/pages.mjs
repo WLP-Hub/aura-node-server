@@ -45,7 +45,7 @@ export function renderLayout({ title, description = '', settings = {}, activeNav
   <link rel="alternate" type="application/rss+xml" title="${escapeHtml(siteTitle)}" href="/rss.xml" />
   <meta name="theme-color" content="#0b1020" media="(prefers-color-scheme: dark)" />
   <meta name="theme-color" content="#f4f6fb" media="(prefers-color-scheme: light)" />
-  <link rel="stylesheet" href="/css/app.css?v=20261230e" />
+  <link rel="stylesheet" href="/css/app.css?v=20261230f" />
   <style>:root { --brand-indigo: ${escapeHtml(accent)}; }</style>
   <script>
     (function () {
@@ -247,10 +247,16 @@ export function renderHomePage({ settings, posts, categories, tags, hotPosts, st
         <span class="badge">AURA NODE · SERVER EDITION</span>
         <h1>你好，我是 <span class="grad-text">${escapeHtml(author)}</span></h1>
         <p>${escapeHtml(tagline)}</p>
-        <form action="/" method="get" style="display:flex;gap:8px;max-width:460px;">
+        <form action="/" method="get" class="hero-search-form">
           <input name="q" value="${escapeHtml(query || '')}" placeholder="搜索文章标题、摘要或正文…" />
           <button class="btn btn-primary" type="submit">搜索</button>
         </form>
+        <div class="hero-quick-links">
+          <a href="/tools/" class="hero-pill">🛠 SRE 工具箱</a>
+          <a href="/qa/" class="hero-pill">🤖 AI 知识问答</a>
+          <a href="/series/" class="hero-pill">📚 专栏文档</a>
+          <a href="/nav/" class="hero-pill">🧭 运维导航</a>
+        </div>
       </div>
       <div class="hero-stats">
         <div class="hero-stat"><strong class="grad-text mono">${stats.publishedPosts}</strong><span>文章</span></div>
@@ -1016,6 +1022,6 @@ export function renderAdminPage({ settings }) {
     settings,
     activeNav: '/admin/',
     bodyHtml,
-    extraScript: '<script src="/js/admin.js?v=20261230r"></script>',
+    extraScript: '<script src="/js/admin.js?v=20261230s"></script>',
   });
 }

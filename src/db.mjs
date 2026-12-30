@@ -76,6 +76,9 @@ export const DEFAULT_SETTINGS = [
   { key: 'ai.apiKey', value: '', group: 'ai', label: 'API Key', type: 'password' },
   { key: 'ai.model', value: '', group: 'ai', label: '模型名称', type: 'text' },
   { key: 'ai.systemPrompt', value: '你是 AURA NODE 网站的资深 SRE 运维与技术写作副驾驶，回答严谨、简洁、可执行。', group: 'ai', label: '系统提示词', type: 'textarea' },
+  { key: 'ai.autonomyMode', value: 'semi', group: 'ai', label: 'AI 自治策略（suggest=仅建议 / semi=半自动确认卡 / auto_low=低风险全自动）', type: 'select', options: ['suggest', 'semi', 'auto_low'] },
+  { key: 'ai.autoTriage', value: 'true', group: 'ai', label: '告警触发时自动执行 AI 根因诊断', type: 'select', options: ['true', 'false'] },
+  { key: 'ai.autoHeal', value: 'false', group: 'ai', label: '启用低风险自愈剧本（高水位自动清理过期日志/快照）', type: 'select', options: ['true', 'false'] },
   // 安全与告警 Webhook
   { key: 'security.loginMaxFails', value: '5', group: 'security', label: '登录失败锁定阈值', type: 'number' },
   { key: 'webhook.enabled', value: 'false', group: 'webhook', label: '启用 Webhook 告警通知', type: 'select', options: ['true', 'false'] },

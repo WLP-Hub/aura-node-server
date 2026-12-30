@@ -1689,25 +1689,76 @@
   }
 
   async function renderAI(el) {
-    const [info, { reports }, qaTop] = await Promise.all([
+    const [info, toolsInfo, { reports }, qaTop, actionLogRes] = await Promise.all([
       api('/api/admin/ai/presets'),
+      api('/api/admin/ai/tools'),
       api('/api/admin/ai/reports'),
       api('/api/admin/ai/qa-top'),
+      api('/api/admin/ai/actions-log'),
     ]);
+    const aiLogs = actionLogRes.logs || [];
+    const quickPrompts = [
+      '全面巡检一下当前网站状态',
+      '看看今天有没有报错、慢请求和异常 IP',
+      '查看所有容器状态',
+      '做一次安全审计评分',
+      '检测 SEO 问题',
+      '查看拨测与堡垒机主机状态',
+      '立即备份数据库',
+      '帮助',
+    ];
     el.innerHTML = `
-      <div class="card" style="padding:14px;margin-bottom:14px;">
-        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
-          <h3 style="margin:0;">🤖 AI 对话式运维终端（AIOps）</h3>
-          <span class="badge small">${info.live ? '🟢 在线 LLM 已连接' : '🟡 离线规则巡检兜底'}</span>
+      <div class="card" style="padding:16px;margin-bottom:14px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:10px;">
+          <div>
+            <h3 style="margin:0;">🤖 AIOps 自治运维中心（接管 90% 日常运维）</h3>
+            <div class="muted small" style="margin-top:2px;">已注册 <strong>${(toolsInfo.tools || []).length}</strong> 个受控运维工具 · 覆盖监控 / 容器 / 堡垒机 / 安全 / 备份 / 日志 / SEO</div>
+          </div>
+          <span class="badge small">${info.live ? '🟢 在线 LLM Function Calling' : '⚡ 离线规则引擎 v2（无需 Key）'}</span>
         </div>
-        <div id="ai-chat-box" style="margin:12px 0;padding:10px;border-radius:8px;background:rgba(148,163,184,.08);max-height:260px;overflow-y:auto;display:grid;gap:8px;">
+        <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;padding:10px 12px;border-radius:10px;background:rgba(118,128,249,.07);border:1px solid rgba(118,128,249,.2);margin-bottom:12px;font-size:12.5px;">
+          <label style="display:flex;align-items:center;gap:6px;">
+            <span>自治策略：</span>
+            <select id="ai-policy-mode" style="width:auto;padding:4px 8px;">
+              <option value="suggest" ${toolsInfo.autonomyMode === 'suggest' ? 'selected' : ''}>仅建议（只读诊断）</option>
+              <option value="semi" ${toolsInfo.autonomyMode === 'semi' ? 'selected' : ''}>半自动（低风险直查 + 一键确认卡）</option>
+              <option value="auto_low" ${toolsInfo.autonomyMode === 'auto_low' ? 'selected' : ''}>高自治（低风险全自动执行）</option>
+            </select>
+          </label>
+          <label style="display:flex;align-items:center;gap:5px;cursor:pointer;">
+            <input type="checkbox" id="ai-policy-triage" ${toolsInfo.autoTriage ? 'checked' : ''} /> 告警自动 AI 根因诊断
+          </label>
+          <label style="display:flex;align-items:center;gap:5px;cursor:pointer;">
+            <input type="checkbox" id="ai-policy-heal" ${toolsInfo.autoHeal ? 'checked' : ''} /> 低风险自愈剧本
+          </label>
+          <button class="btn small btn-primary" type="button" id="ai-policy-save">保存策略</button>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;">
+          ${quickPrompts.map((p) => `<button type="button" class="btn small ai-quick-btn" data-prompt="${esc(p)}">${esc(p)}</button>`).join('')}
+        </div>
+        <div id="ai-chat-box" style="margin:10px 0;padding:12px;border-radius:10px;background:rgba(15,23,42,.04);border:1px solid var(--border);max-height:420px;overflow-y:auto;display:grid;gap:10px;">
           ${state.aiChatHistory.length
-            ? state.aiChatHistory.map((m) => `<div style="padding:6px 10px;border-radius:6px;background:${m.role === 'user' ? 'rgba(118,128,249,.18)' : 'rgba(16,185,129,.1)'};white-space:pre-wrap;font-size:13px;"><strong>${m.role === 'user' ? '我' : 'AIOps'}：</strong>${esc(m.content)}</div>`).join('')
-            : '<div class="muted small">可以直接追问运行状态、4xx/5xx 原因、排查命令或优化建议…</div>'}
+            ? state.aiChatHistory.map((m, idx) => `
+              <div style="padding:10px 12px;border-radius:10px;background:${m.role === 'user' ? 'rgba(118,128,249,.16)' : 'rgba(16,185,129,.09)'};border:1px solid ${m.role === 'user' ? 'rgba(118,128,249,.28)' : 'rgba(16,185,129,.22)'};font-size:13px;">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+                  <strong>${m.role === 'user' ? '我' : 'AIOps Agent'}</strong>
+                  ${m.model ? `<span class="badge small">${esc(m.model)}</span>` : ''}
+                </div>
+                ${(m.toolTraces && m.toolTraces.length) ? `<div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:6px;">${m.toolTraces.map((t) => `<span class="badge small" style="opacity:.9;">${t.ok ? '✓' : '✕'} ${esc(t.summary || t.tool)}</span>`).join('')}</div>` : ''}
+                <div style="white-space:pre-wrap;line-height:1.6;">${esc(m.content)}</div>
+                ${(m.actionCards && m.actionCards.length) ? `
+                  <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;">
+                    ${m.actionCards.map((c, cIdx) => `
+                      <button type="button" class="btn btn-primary small ai-action-card" data-msg="${idx}" data-card="${cIdx}" title="${esc(c.reason || '')}">
+                        ⚡ ${esc(c.label)}
+                      </button>`).join('')}
+                  </div>` : ''}
+              </div>`).join('')
+            : '<div class="muted small">点击上方快捷指令，或直接输入自然语言（例如：「全面巡检一下」、「查看容器状态」、「封禁 1.2.3.4 24小时」、「清理 30 天前日志」）。</div>'}
         </div>
         <form id="ai-chat-form" style="display:flex;gap:8px;margin-bottom:10px;">
-          <input id="ai-chat-in" placeholder="例如：当前有哪些异常 IP？内存是否健康？" required />
-          <button class="btn btn-primary small" type="submit">发送</button>
+          <input id="ai-chat-in" placeholder="输入自然语言运维指令，AI 自动调用工具诊断并生成一键操作卡片…" required />
+          <button class="btn btn-primary small" type="submit" id="ai-chat-submit">执行 / 发送</button>
           <button class="btn small" type="button" id="ai-chat-clear">清空</button>
         </form>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
@@ -1718,13 +1769,21 @@
           <button class="btn small" id="btn-ai-test">测试模型连通性</button>
         </div>
       </div>
-      <div class="card" style="padding:14px;margin-bottom:14px;">
-        <h4 style="margin:0 0 10px;">可控运维动作（需二次确认并记录审计日志）</h4>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          <button class="btn small" id="act-backup">创建数据库快照备份</button>
-          <button class="btn small" id="act-prune">清理过期日志</button>
-          <button class="btn small" id="act-block">临时封禁可疑 IP</button>
-          <button class="btn small" id="act-hook">测试 Webhook 告警</button>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px;margin-bottom:14px;">
+        <div class="card" style="padding:14px;">
+          <h4 style="margin:0 0 10px;">🛠 常用受控运维动作（一键二次确认）</h4>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="btn small" id="act-backup">💾 数据库热备份</button>
+            <button class="btn small" id="act-prune">🧹 清理过期日志</button>
+            <button class="btn small" id="act-block">🛡️ 临时封禁 IP</button>
+            <button class="btn small" id="act-hook">🔔 测试 Webhook</button>
+          </div>
+        </div>
+        <div class="card" style="padding:14px;">
+          <h4 style="margin:0 0 10px;">🧰 AI 操作审计回溯（最近 ${aiLogs.length} 条）</h4>
+          <div style="max-height:150px;overflow-y:auto;font-size:12px;">
+            ${aiLogs.slice(0, 12).map((l) => `<div style="display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px solid rgba(148,163,184,.12);"><span><code>${esc(l.action)}</code> · ${esc(l.operator)}</span><span class="muted">${esc(String(l.time || '').slice(5, 16).replace('T', ' '))}</span></div>`).join('') || '<p class="muted small">暂无 AI 自治操作记录。</p>'}
+          </div>
         </div>
       </div>
       <div class="card" style="padding:14px;">
@@ -1740,19 +1799,69 @@
         ${(qaTop.items || []).map((q) => `<div style="display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px solid rgba(148,163,184,.1);font-size:13px;"><span>${esc(q.question)}</span><span class="badge small">${q.hits} 次</span></div>`).join('') || '<p class="muted small">暂无读者提问记录。</p>'}
       </div>`;
 
+    const sendChat = async (msg) => {
+      if (!msg) return;
+      const btn = document.getElementById('ai-chat-submit');
+      if (btn) { btn.disabled = true; btn.textContent = '分析中…'; }
+      state.aiChatHistory.push({ role: 'user', content: msg });
+      try {
+        const res = await api('/api/admin/ai/chat', {
+          method: 'POST',
+          body: JSON.stringify({ message: msg, history: state.aiChatHistory.slice(-10).map((m) => ({ role: m.role, content: m.content })) }),
+        });
+        state.aiChatHistory.push({
+          role: 'assistant',
+          content: res.reply,
+          model: res.model,
+          toolTraces: res.toolTraces || [],
+          actionCards: res.actionCards || [],
+        });
+      } catch (err) {
+        state.aiChatHistory.push({ role: 'assistant', content: `执行失败：${err.message}` });
+      }
+      switchTab('ai');
+      const box = document.getElementById('ai-chat-box');
+      if (box) box.scrollTop = box.scrollHeight;
+    };
+
+    document.getElementById('ai-policy-save').onclick = async () => {
+      const autonomyMode = document.getElementById('ai-policy-mode').value;
+      const autoTriage = document.getElementById('ai-policy-triage').checked;
+      const autoHeal = document.getElementById('ai-policy-heal').checked;
+      await api('/api/admin/ai/policy', {
+        method: 'PATCH',
+        body: JSON.stringify({ autonomyMode, autoTriage, autoHeal }),
+      });
+      toast('AI 自治策略已更新 ✓', 'ok');
+    };
+    el.querySelectorAll('.ai-quick-btn').forEach((b) => {
+      b.onclick = () => sendChat(b.dataset.prompt);
+    });
+    el.querySelectorAll('.ai-action-card').forEach((b) => {
+      b.onclick = async () => {
+        const msgObj = state.aiChatHistory[Number(b.dataset.msg)];
+        const card = msgObj?.actionCards?.[Number(b.dataset.card)];
+        if (!card) return;
+        if (!confirm(`确认执行动作「${card.label}」？\n${card.reason || ''}`)) return;
+        try {
+          const r = await api('/api/admin/ai/action', {
+            method: 'POST',
+            body: JSON.stringify({ action: card.action, args: card.args || {}, confirmed: true }),
+          });
+          toast(r.message || '执行成功 ✓', 'ok');
+          state.aiChatHistory.push({ role: 'assistant', content: `✅ 已执行：**${card.label}**\n${r.message || ''}` });
+          switchTab('ai');
+        } catch (err) {
+          toast(`执行失败：${err.message}`, 'err');
+        }
+      };
+    });
     document.getElementById('ai-chat-form').onsubmit = async (e) => {
       e.preventDefault();
       const input = document.getElementById('ai-chat-in');
       const msg = input.value.trim();
-      if (!msg) return;
       input.value = '';
-      state.aiChatHistory.push({ role: 'user', content: msg });
-      const res = await api('/api/admin/ai/chat', {
-        method: 'POST',
-        body: JSON.stringify({ message: msg, history: state.aiChatHistory.slice(-10) }),
-      });
-      state.aiChatHistory.push({ role: 'assistant', content: res.reply });
-      switchTab('ai');
+      await sendChat(msg);
     };
     document.getElementById('ai-chat-clear').onclick = () => { state.aiChatHistory = []; switchTab('ai'); };
     el.querySelectorAll('[data-diag]').forEach((b) => {

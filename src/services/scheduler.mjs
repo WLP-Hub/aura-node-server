@@ -21,11 +21,17 @@ export async function generateAndSaveReport(reportType = 'daily', notify = false
   const diag = await runOpsDiagnosis('health');
   const title = `${reportType === 'daily' ? '每日 AI 巡检日报' : '手动 AI 巡检报告'}（${localDateKey()}）`;
   const now = localISO();
+  const t = ctx.status?.traffic || {};
+  const todayPV = t.pv ?? 0;
+  const todayErrors = (t.err4xx ?? 0) + (t.err5xx ?? 0);
   const summaryJson = JSON.stringify({
-    todayPV: ctx.todayPV,
-    todayErrors: ctx.todayErrors,
-    memoryUsedPct: ctx.system?.memory?.systemUsedPct,
-    dbSizeKB: ctx.system?.storage?.dbSizeKB,
+    todayPV,
+    todayErrors,
+    err4xx: t.err4xx ?? 0,
+    err5xx: t.err5xx ?? 0,
+    avgLatencyMs: t.avgLatencyMs ?? 0,
+    memoryUsedPct: ctx.status?.memory?.systemUsedPct,
+    dbSizeKB: ctx.status?.storage?.dbSizeKB,
   });
   const info = db
     .prepare(
@@ -37,7 +43,7 @@ export async function generateAndSaveReport(reportType = 'daily', notify = false
     await sendWebhook({
       title,
       content: String(diag.content || '').slice(0, 1200),
-      level: ctx.todayErrors > 20 ? 'warn' : 'info',
+      level: todayErrors > 20 ? 'warn' : 'info',
     }).catch(() => {});
   }
 
@@ -111,9 +117,24 @@ export async function evaluateAlertRules() {
       triggered.push({ rule: rule.name, ip: s.ip, count: s.cnt });
     }
 
+    const settings = getSettingsMap();
+    let triageSnippet = '';
+    if (settings['ai.autoTriage'] !== 'false') {
+      try {
+        const diag = await runOpsDiagnosis('access', `告警规则「${rule.name}」刚刚触发，请给出根因排查与处置建议。`);
+        triageSnippet = `\n\n--- AI 自动值班诊断 (${diag.mode}) ---\n${String(diag.content || '').slice(0, 600)}`;
+        recordAuditLog({
+          operator: 'ai-triage',
+          module: 'ai_ops',
+          action: 'auto_triage',
+          detail: { rule: rule.name, mode: diag.mode },
+        });
+      } catch {}
+    }
+
     await sendWebhook({
       title: `异常流量告警：${rule.name}`,
-      content: `命中对象：\n${suspects.map((s) => `- IP ${s.ip}: ${s.cnt} 次（阈值 ${rule.threshold}）`).join('\n')}${rule.auto_block ? '\n已自动执行临时封禁。' : ''}`,
+      content: `命中对象：\n${suspects.map((s) => `- IP ${s.ip}: ${s.cnt} 次（阈值 ${rule.threshold}）`).join('\n')}${rule.auto_block ? '\n已自动执行临时封禁。' : ''}${triageSnippet}`,
       level: 'warn',
     }).catch(() => {});
   }

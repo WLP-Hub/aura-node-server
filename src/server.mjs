@@ -41,6 +41,7 @@ import {
 import { extractSummary, parseFrontmatter, renderMarkdown } from './markdown.mjs';
 import { getSystemStatus, markRequest } from './services/monitor.mjs';
 import { AI_PRESETS, callLLM, collectOpsContext, hasLiveLLM, runKnowledgeQA, runOpsDiagnosis } from './services/ai.mjs';
+import { AI_TOOL_DEFS, executeAiTool, getAutonomyMode, runAIOpsAgent } from './services/aiAgent.mjs';
 import { sendWebhook } from './services/webhook.mjs';
 import { getDashboardStats } from './services/stats.mjs';
 import { generateAndSaveReport, startScheduler, stopScheduler } from './services/scheduler.mjs';
@@ -2499,30 +2500,47 @@ async function handleRequest(req, res) {
         return finishLog();
       }
 
-      // AI 多轮对话式运维终端
+      // AI 工具清单与自治策略
+      if (method === 'GET' && pathname === '/api/admin/ai/tools') {
+        const s = getSettingsMap();
+        bytesSent = sendJson(res, 200, {
+          ok: true,
+          live: hasLiveLLM(),
+          autonomyMode: getAutonomyMode(),
+          autoTriage: s['ai.autoTriage'] !== 'false',
+          autoHeal: s['ai.autoHeal'] === 'true',
+          tools: AI_TOOL_DEFS,
+        });
+        return finishLog();
+      }
+      if (method === 'PATCH' && pathname === '/api/admin/ai/policy') {
+        const body = await readJsonBody(req);
+        const patch = {};
+        if (['suggest', 'semi', 'auto_low'].includes(body.autonomyMode)) patch['ai.autonomyMode'] = body.autonomyMode;
+        if (typeof body.autoTriage === 'boolean') patch['ai.autoTriage'] = body.autoTriage ? 'true' : 'false';
+        if (typeof body.autoHeal === 'boolean') patch['ai.autoHeal'] = body.autoHeal ? 'true' : 'false';
+        if (Object.keys(patch).length) updateSettings(patch);
+        recordAuditLog({ operator: user.username, module: 'ai_ops', action: 'update_policy', detail: patch, ip });
+        bytesSent = sendJson(res, 200, { ok: true, ...patch });
+        return finishLog();
+      }
+      if (method === 'GET' && pathname === '/api/admin/ai/actions-log') {
+        const rows = db.prepare("SELECT id, time, operator, action, status, detail_json, ip FROM audit_logs WHERE module = 'ai_ops' ORDER BY id DESC LIMIT 30").all();
+        bytesSent = sendJson(res, 200, { logs: rows });
+        return finishLog();
+      }
+
+      // AI 多轮对话式自治运维 Agent（支持 Function Calling + 离线规则引擎 v2）
       if (method === 'POST' && pathname === '/api/admin/ai/chat') {
         const body = await readJsonBody(req);
-        const message = String(body.message || '').trim().slice(0, 1500);
+        const message = String(body.message || '').trim().slice(0, 2000);
         const history = Array.isArray(body.history) ? body.history.slice(-10) : [];
         if (!message) {
           bytesSent = sendJson(res, 400, { error: '消息不能为空' });
           return finishLog();
         }
-        const ctx = collectOpsContext();
-        if (!hasLiveLLM()) {
-          const reply = [
-            `【离线 AIOps 终端】收到问题：「${message}」`,
-            `- 当前运行状态：内存使用 ${ctx.system?.memory?.systemUsedPct ?? '-'}% | 数据库 ${ctx.system?.storage?.dbSizeKB ?? 0} KB`,
-            `- 今日流量：PV ${ctx.todayPV ?? 0} | 错误 ${ctx.todayErrors ?? 0}`,
-            `- 最近异常 IP：${(ctx.topErrorIps || []).slice(0, 3).map((x) => `${x.ip}(${x.errs})`).join(', ') || '无'}`,
-            '提示：在「站点设置 -> AI 运维与模型配置」填入 API Key 后可开启完整 LLM 多轮推理。',
-          ].join('\n');
-          bytesSent = sendJson(res, 200, { ok: true, mode: 'offline', reply });
-          return finishLog();
-        }
-        const sysExtra = `实时运维上下文快照(JSON)：\n${JSON.stringify({ todayPV: ctx.todayPV, todayErrors: ctx.todayErrors, topErrorIps: ctx.topErrorIps, recentAudit: ctx.recentAudit, memory: ctx.system?.memory, storage: ctx.system?.storage })}`;
-        const resLlm = await callLLM(message, sysExtra, history);
-        bytesSent = sendJson(res, 200, { ok: true, mode: 'live', reply: resLlm.content, model: resLlm.model });
+        const agentRes = await runAIOpsAgent(message, history);
+        bytesSent = sendJson(res, 200, agentRes);
         return finishLog();
       }
 
@@ -2664,46 +2682,17 @@ async function handleRequest(req, res) {
           return finishLog();
         }
         const action = String(body.action || '');
-        if (action === 'backup_db') {
-          const bk = createBackupSnapshot();
-          recordAuditLog({ operator: user.username, module: 'ai_ops', action: 'backup_db', detail: bk, ip });
-          bytesSent = sendJson(res, 200, { ok: true, message: `已创建数据库快照：${bk.fileName}` });
-          return finishLog();
+        const toolArgs = { ...(body.args && typeof body.args === 'object' ? body.args : {}) };
+        if (body.targetIp && !toolArgs.targetIp) toolArgs.targetIp = body.targetIp;
+        if (body.days && !toolArgs.days) toolArgs.days = body.days;
+        if (body.hours && !toolArgs.hours) toolArgs.hours = body.hours;
+        if (body.reason && !toolArgs.reason) toolArgs.reason = body.reason;
+        try {
+          const result = await executeAiTool(action, toolArgs, { operator: user.username, ip });
+          bytesSent = sendJson(res, 200, { ok: true, message: result.message || `已执行 ${action}`, result });
+        } catch (err) {
+          bytesSent = sendJson(res, 400, { error: err.message || '执行失败' });
         }
-        if (action === 'prune_logs') {
-          const days = Math.max(1, Number(body.days) || CONFIG.logRetentionDays);
-          const result = pruneOldLogs(days);
-          recordAuditLog({ operator: user.username, module: 'ai_ops', action: 'prune_logs', detail: result, ip });
-          bytesSent = sendJson(res, 200, { ok: true, message: `已清理 ${days} 天前的访问日志 ${result.accessDeleted} 条、审计日志 ${result.auditDeleted} 条` });
-          return finishLog();
-        }
-        if (action === 'block_ip') {
-          const targetIp = String(body.targetIp || '').trim();
-          if (!targetIp || targetIp === '127.0.0.1' || targetIp === '::1') {
-            bytesSent = sendJson(res, 400, { error: '请提供有效的可疑外部 IP' });
-            return finishLog();
-          }
-          const hours = Math.max(1, Number(body.hours) || 24);
-          const expiresAt = new Date(Date.now() + hours * 3600 * 1000).toISOString();
-          db.prepare('INSERT OR REPLACE INTO ip_rules (ip, rule_type, reason, expires_at, created_at) VALUES (?, ?, ?, ?, ?)').run(
-            targetIp, 'block', String(body.reason || 'AI 运维建议临时封禁'), expiresAt, localISO()
-          );
-          recordAuditLog({ operator: user.username, module: 'ai_ops', action: 'block_ip', detail: { targetIp, hours }, ip });
-          bytesSent = sendJson(res, 200, { ok: true, message: `已临时封禁 ${targetIp}（${hours} 小时）` });
-          return finishLog();
-        }
-        if (action === 'test_webhook') {
-          const result = await sendWebhook({
-            title: 'AI 运维中心触发通知测试',
-            content: `操作者: ${user.username}\n时间: ${localISO()}`,
-            level: 'info',
-            force: true,
-          });
-          recordAuditLog({ operator: user.username, module: 'ai_ops', action: 'test_webhook', status: result.ok ? 'success' : 'failed', ip });
-          bytesSent = sendJson(res, result.ok ? 200 : 400, result);
-          return finishLog();
-        }
-        bytesSent = sendJson(res, 400, { error: '未知的运维动作' });
         return finishLog();
       }
     }

@@ -60,3 +60,8 @@
     - 后台原 14 个平铺 Tab 重组为 7 大主分组 + 二级子 Tab（`#admin-subtabs`）：`概览与大屏`、`内容创作`、`堡垒与容器`、`拨测与日志`、`AI 智能中心`、`安全与备份`、`系统设置`。
     - 新增通用 AI 分析弹窗 `openAiModal(title, message, kind)`，并在容器日志、WebSSH 终端输出、访问日志异常分析、安全审计评分四大高频运维入口接入 `🤖 AI` 一键解读/分析/加固建议按钮。
     - `DEFAULT_SETTINGS` 新增 12 项可视化站点配置（幂等写入 `site_settings`）：`site.logoUrl`、`theme.codeTheme`、`site.headInject`、`blog.showReadingTime`、`blog.showSharePoster`、`blog.autoToc`、`ops.monitorIntervalSec`、`ops.containerWarnCpuPct`、`ops.containerWarnMemPct`、`bastion.defaultTimeoutSec`、`bastion.bannerText`、`security.auditRetentionDays`。
+11. **AIOps 自治运维 Agent 与前台视觉重构（v2.3）**：
+    - 新增 `src/services/aiAgent.mjs` 统一工具总线，注册 19 个受控运维工具（监控、错误与慢请求、拨测、容器列表/日志/重启、镜像清理、安全评分、IP 封禁/解封/规则查询、堡垒机主机、热备份、日志清理、孤儿媒体扫描、SEO 检测/自动补全、草稿箱、Webhook 测试），按 `low` / `medium` 风险等级管控并全量写入 `audit_logs`。
+    - 支持 OpenAI 兼容 **Function Calling**（多轮 `tool_calls`）及增强版内置离线规则引擎 **`aura-rule-engine-v2`**（无需 API Key 即可解析中文运维意图、实时采集真实数据、生成健康评分与可一键确认的 `Action Card`）。
+    - 新增 `ai.autonomyMode`（`suggest` / `semi` / `auto_low`）、`ai.autoTriage`（告警自动 AI 根因诊断）、`ai.autoHeal`（低风险自愈剧本开关）及接口 `GET /api/admin/ai/tools`、`PATCH /api/admin/ai/policy`、`GET /api/admin/ai/actions-log`。
+    - 升级前台极光玻璃感 UI（Hero 快捷入口胶囊、2×2 指标卡片、文章左侧极光悬浮条、顶栏磨砂增强与响应式优化）。
