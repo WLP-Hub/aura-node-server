@@ -81,4 +81,4 @@
     - 支持 `publish` / `draft` / `archive` / `pin` / `unpin` / `set_category` / `set_series` / `delete`（批量删除强制 `confirmed: true`）并全量写入审计日志。
     - 文章管理页重构为：顶部 5 项交互式统计卡片（全部/已发布/草稿/归档/置顶）+ 关键词/状态/分类/专栏多维筛选栏 + 多选浮动批量操作栏 + 单行快捷发布/置顶切换。
 15. **全模块一键删除 / 清理（`POST /api/admin/bulk-delete`）**：
-    - 强制 `confirmed: true` 二次确认与 `audit_logs` 留痕，统一支持：`categories` / `series` / `tags`（`empty` 清空气项/未引用、`all` 清空全部并安全解除文章关联）、`posts`（`drafts` 清空草稿、`all` 清空全部）、`comments` / `links`（`pending` 清空待审、`all` 清空全部）、`guestbook`、`ip_rules`（`expired`/`all`）、`ai_reports`、`access_logs`。
+    - 强制 `confirmed: true` 二次确认与 `audit_logs` 留痕，统一支持：`categories` / `series` / `tags`（`empty` 清理空项/未引用、`all` 清空全部并安全解除文章关联）、`posts`（`drafts` 清空草稿、`all` 清空全部）、`comments` / `links`（`pending` 清空待审、`all` 清空全部）、`guestbook`、`ip_rules`（`expired`/`all`）、`ai_reports`、`access_logs`。

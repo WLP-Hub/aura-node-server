@@ -1836,7 +1836,7 @@
           <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:8px;flex-wrap:wrap;">
             <h4 style="margin:0;">分类（${categories.length}）</h4>
             <div style="display:flex;gap:4px;">
-              <button type="button" class="btn small" data-bulk-tax="categories:empty">清空气项</button>
+              <button type="button" class="btn small" data-bulk-tax="categories:empty">清理空项</button>
               <button type="button" class="btn small" data-bulk-tax="categories:all" style="color:#ef4444;">一键清空</button>
             </div>
           </div>
@@ -1850,7 +1850,7 @@
           <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:8px;flex-wrap:wrap;">
             <h4 style="margin:0;">专栏 / 系列（${series.length}）</h4>
             <div style="display:flex;gap:4px;">
-              <button type="button" class="btn small" data-bulk-tax="series:empty">清空气项</button>
+              <button type="button" class="btn small" data-bulk-tax="series:empty">清理空项</button>
               <button type="button" class="btn small" data-bulk-tax="series:all" style="color:#ef4444;">一键清空</button>
             </div>
           </div>
