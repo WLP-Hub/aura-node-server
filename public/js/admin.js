@@ -157,7 +157,7 @@
             <img src="/logo-mark.svg" alt="logo" class="brand-logo-fx" style="width:30px;height:30px;" />
             <div style="min-width:0;">
               <div style="font-weight:800;font-size:14.5px;letter-spacing:.02em;line-height:1.2;">AURA <span class="grad-text">NODE</span></div>
-              <div class="muted" style="font-size:11px;">管理控制台 · V3.0</div>
+              <div class="muted" style="font-size:11px;">管理控制台 · V3.1</div>
             </div>
           </div>
           <nav class="admin-side-nav" aria-label="后台导航">
@@ -642,9 +642,10 @@
   }
 
   async function renderOverview(el) {
-    const [data, mon] = await Promise.all([
+    const [data, mon, usage] = await Promise.all([
       api('/api/admin/overview'),
       api('/api/admin/monitoring/probe').catch(() => null),
+      api('/api/admin/ai/usage').catch(() => ({ used: 0, limit: 100000, pct: 0, calls: 0 })),
     ]);
     const s = data.summary;
     const st = data.status;
@@ -677,7 +678,7 @@
         <div class="card" style="padding:14px;">
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
             <h3 style="margin:0;">系统运行状态</h3>
-            <span class="badge small">v${esc(st.version || '2.1.0')}</span>
+            <span class="badge small">v${esc(st.version || '3.1.0')}</span>
           </div>
           <div class="small" style="display:grid;gap:7px;">
             <div>主机 / 容器：<strong>${esc(st.hostname || '-')}</strong> · 平台：<strong>${esc(st.platform || '-')}</strong></div>
@@ -736,17 +737,39 @@
         </div>
         <div id="mon-action-msg" class="small muted" style="margin-top:8px;"></div>
       </div>
-      <div class="card" style="padding:14px;margin-top:14px;">
-        <h3 style="margin:0 0 10px;">最近操作审计</h3>
-        <div style="overflow-x:auto;">
-          <table style="width:100%;border-collapse:collapse;font-size:13px;">
-            <thead><tr style="text-align:left;border-bottom:1px solid rgba(148,163,184,.25);"><th>时间</th><th>操作人</th><th>模块</th><th>动作</th><th>状态</th><th>IP</th></tr></thead>
-            <tbody>
-              ${(data.recentAudit || []).map((a) => `<tr style="border-bottom:1px solid rgba(148,163,184,.12);"><td style="padding:6px 4px;">${esc(String(a.time).slice(0, 19).replace('T', ' '))}</td><td>${esc(a.operator)}</td><td>${esc(a.module)}</td><td>${esc(a.action)}</td><td>${esc(a.status)}</td><td>${esc(a.ip)}</td></tr>`).join('') || '<tr><td colspan="6" class="muted" style="padding:8px;">暂无审计记录</td></tr>'}
-            </tbody>
-          </table>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:14px;margin-top:14px;">
+        <div class="card" style="padding:14px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+            <h3 style="margin:0;">🤖 AI Token 今日额度与快捷入口</h3>
+            <span class="badge small mono">${Number(usage?.used || 0).toLocaleString()} / ${Number(usage?.limit || 0) > 0 ? `${Number(usage.limit).toLocaleString()} tokens` : '不限'}</span>
+          </div>
+          <div style="height:8px;border-radius:999px;background:rgba(148,163,184,.2);overflow:hidden;margin-bottom:8px;">
+            <div style="height:100%;width:${Number(usage?.limit || 0) > 0 ? Math.min(100, Number(usage?.pct || 0)) : 10}%;background:${usage?.exceeded ? '#ef4444' : Number(usage?.pct || 0) >= 80 ? '#f59e0b' : 'var(--grad-brand)'};border-radius:999px;"></div>
+          </div>
+          <div class="muted small" style="margin-bottom:12px;">今日调用 ${Number(usage?.calls || 0)} 次 · 引擎：<code>${s.aiMode === 'live' ? '在线 LLM' : 'aura-rule-engine-v3'}</code></div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="btn small btn-primary" data-ov-jump="aichat">💬 AI 对话 WebUI</button>
+            <button type="button" class="btn small" data-ov-jump="grafana">📈 Grafana 大屏</button>
+            <button type="button" class="btn small" data-ov-jump="posts">✍️ 文章管理</button>
+            <button type="button" class="btn small" data-ov-jump="containers">🐳 Docker 容器</button>
+            <button type="button" class="btn small" data-ov-jump="bastion">🏰 堡垒机</button>
+            <button type="button" class="btn small" data-ov-jump="logs">📋 审计日志</button>
+          </div>
+        </div>
+        <div class="card" style="padding:14px;">
+          <h3 style="margin:0 0 10px;">🔥 今日热门访问路径（已过滤探活）</h3>
+          <div style="display:grid;gap:6px;font-size:13px;">
+            ${(st.topPaths || []).slice(0, 6).map((p) => `
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:5px 8px;border-radius:8px;background:rgba(148,163,184,.08);">
+                <code style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(p.url || p.path || '-')}</code>
+                <span class="badge small mono">${p.hits} 次</span>
+              </div>`).join('') || '<span class="muted small">今日暂无真实访客路径数据。</span>'}
+          </div>
         </div>
       </div>`;
+    el.querySelectorAll('[data-ov-jump]').forEach((b) => {
+      b.onclick = () => switchTab(b.dataset.ovJump);
+    });
     const msgBox = document.getElementById('mon-action-msg');
     const bindMon = (id, url) => {
       const btn = document.getElementById(id);

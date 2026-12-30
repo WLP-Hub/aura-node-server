@@ -1479,3 +1479,20 @@ label:has(> input[type="radio"]) {
   .ai-webui-side { max-height: 180px; }
   .ai-webui-feed { min-height: 360px; max-height: 60vh; }
 }
+
+/* 自适应浏览器全宽与全高侧边栏布局优化 */
+.admin-container-wide {
+  max-width: 100% !important;
+  padding-left: clamp(12px, 1.8vw, 26px) !important;
+  padding-right: clamp(12px, 1.8vw, 26px) !important;
+}
+.admin-sidebar {
+  height: calc(100vh - 92px);
+  max-height: calc(100vh - 92px);
+}
+@media (max-width: 960px) {
+  .admin-sidebar {
+    height: auto;
+    max-height: none;
+  }
+}
