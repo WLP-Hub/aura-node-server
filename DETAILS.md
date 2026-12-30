@@ -24,7 +24,7 @@
 - `GET /` — 首页（支持 `?q=`、`?cat=`、`?tag=`、`?page=`）
 - `GET/POST /blog/:slug/`（兼容 `/posts/:slug`）— 文章详情、私密解锁、TOC、分享海报、护眼/字号/宽屏、楼中楼评论
 - `GET /series/`、`/series/:slug/` — 专栏列表与 Book/Wiki 文档阅读模式
-- `GET /archive/`、`/links/`、`/guestbook/`、`/tools/`、`/qa/`、`/about/`
+- `GET /archive/`、`/links/`、`/guestbook/`、`/nav/`（动态主机映射书签导航）、`/tools/`（20 合 1 纯本地 SRE 工具箱）、`/qa/`、`/about/`
 - `GET /p/:slug/` — 自定义独立单页（CMS）
 - `GET /go/:code` — 短链 302 跳转并累加点击数
 - `GET /rss.xml`、`/sitemap.xml`、`/sw.js`、`/manifest.webmanifest`
@@ -34,9 +34,9 @@
 - `POST /api/links/apply`、`/api/guestbook`、`/api/ai/qa`
 
 ### 后台管理 API（`/api/admin/*`，均需管理员会话 Cookie）
-- **概览与监控**：`GET /overview`、`GET /status`、`GET /stats`
+- **概览与监控**：`GET /overview`、`GET /status`、`GET /stats`、`GET /monitoring/probe`
 - **文章管理**：`GET/POST /posts`、`GET/PUT/DELETE /posts/:id`、`GET /posts/:id/revisions`、`POST /posts/:id/revisions/:revId/restore`、`POST /posts/import`、`POST /posts/import-batch`、`GET /posts/:id/export`、`GET /posts/export-all`、`POST /markdown/preview`
-- **分类/专栏/标签/项目/单页/短链**：`categories`、`series`、`tags`、`projects`、`pages`、`short-links`、`guestbook`
+- **分类/专栏/标签/项目/单页/短链/书签**：`categories`、`series`、`tags`、`projects`、`pages`、`short-links`、`bookmarks`、`guestbook`
 - **安全与审计**：`GET /audit/score`、`POST /audit/media-scan`、`POST /audit/media-clean`、`GET /audit/seo`、`POST /audit/seo/apply`、`GET/POST/DELETE /ip-rules`、`GET/POST/PATCH/DELETE /alerts`
 - **2FA TOTP**：`GET /auth/totp/status`、`POST /auth/totp/setup`、`POST /auth/totp/enable`、`POST /auth/totp/disable`
 - **备份与远程存储**：`GET/POST /backups`、`GET /backups/:name`、`POST /backups/restore`、`POST /backups/s3-test`、`POST /backups/s3-upload`

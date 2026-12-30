@@ -36,7 +36,7 @@ flowchart TD
 | 系统配置 | `site_settings` | 全站可视化配置 KV（含 AI、Webhook、S3、SMTP、2FA、关于我） |
 | 博客核心 | `categories`, `series`, `tags`, `posts`, `post_tags`, `post_revisions` | 分类、专栏/Wiki、标签、文章、多对多标签、版本历史回滚 |
 | 互动与社区 | `comments`, `links`, `guestbook` | 楼中楼评论（`parent_id`）、友链、访客留言板 |
-| 门户扩展 | `projects`, `custom_pages`, `short_links` | 关于页项目卡片、独立单页 CMS、短链跳转统计 |
+| 门户扩展 | `projects`, `custom_pages`, `short_links`, `bookmarks` | 关于页项目卡片、独立单页 CMS、短链跳转统计、运维网址导航 |
 | 安全与日志 | `ip_rules`, `access_logs`, `audit_logs`, `alert_rules` | IP 封禁、全量访问日志、操作审计日志、异常流量告警规则 |
 | AIOps 智能 | `ai_reports`, `qa_logs` | 定时/手动 AI 巡检历史报告、站内问答记录与热门 Top 20 |
 

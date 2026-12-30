@@ -7,7 +7,8 @@
 ### 1. 博客与知识库体验（CSDN + Hexo + Wiki）
 - **完整文章体系**：分类、多标签、专栏/系列、置顶、私密文章密码阅读、定时发布、点赞/收藏、RSS 2.0、Sitemap XML。
 - **双栏 Markdown 实时预览编辑器**：左侧编写、右侧服务端精确渲染，内置快捷工具栏与 `localStorage` 草稿自动暂存。
-- **文章阅读增强**：顶部阅读进度条、粘性右侧 TOC 目录（滚动高亮）、一键复制代码、**Canvas 一键生成竖版分享海报**。
+- **文章阅读增强**：顶部阅读进度条、粘性右侧 TOC 目录（滚动高亮）、一键复制代码、**Canvas 一键生成竖版分享海报**、**一键导出 PDF / 打印样式**（`@media print`）。
+- **Markdown 与品牌视觉升级**：统一升级 `.prose` 排版（行高 `1.82`、渐变引用块、斑马纹圆角表格、行内代码高亮、图片圆角阴影），品牌 Logo 内置 **极光呼吸 + 悬浮微旋转动效**（兼容 `prefers-reduced-motion`）。
 - **文档模式（Book / Wiki 视图）**：每个专栏支持 `/series/<slug>/` 左侧常驻目录树、右侧沉浸阅读。
 - **版本历史一键回滚**（`post_revisions`）与 **Hexo/Markdown 批量多文件导入 + 全站 JSON 导出**。
 - **互动与检索**：**评论楼中楼回复**、快捷表情、**轻量无状态算术防刷验证码**、全局 **`Ctrl+K` 快捷全文高亮搜索弹窗**。
@@ -91,7 +92,10 @@ aura-node-server/
 ## 新增扩展亮点（v2.0）
 
 - **多语言 i18n（中/英）** 与 **PWA 离线缓存（`public/sw.js`）**
-- **自定义单页 CMS（`/p/:slug/`）**、**短链跳转统计（`/go/:code`）**、**访客留言板（`/guestbook/`）**
-- **阅读模式增强**：一键护眼纸张模式（sepia）、字号调节（小/中/大）、宽屏专注模式
+- **自定义单页 CMS（`/p/:slug/`）**、**短链跳转统计（`/go/:code`）**、**访客留言板（`/guestbook/`）**、**个人运维网址导航（`/nav/`，自动把 `127.0.0.1`/`localhost` 映射为当前服务器地址）**
+- **20 合 1 SRE 运维工具箱（`/tools/`）**：新增 Linux 初始化脚本、systemd、Docker/Compose、备份脚本、Prometheus 告警、Nginx 反代、**Kubernetes YAML**、**Dockerfile 多阶段构建**、**JSON→YAML**、**配置 Diff 对比**、Crontab、CIDR、Chmod、排障命令速查、JWT/JSON/Base64/强密码/Hash/时间戳/正则（纯浏览器本地执行，零上传）
+- **后台监控联动卡片**：`GET /api/admin/monitoring/probe` 实时探测 Prometheus `:9090` 与 Grafana `:3001` 存活状态，链接动态使用 `location.hostname`
+- **阅读模式增强**：一键护眼纸张模式（sepia）、字号调节（小/中/大）、宽屏专注模式、导出 PDF
 - **全套监控接入**：Prometheus `/metrics`、Grafana 开箱看板 `monitoring/grafana-dashboard.json`、Zabbix `/api/zabbix`
 - **双脚本体系**：`deploy.sh`（双模式自愈部署）+ `ops.sh`（日常运维与监控栈启停）
+- **缓存策略**：静态资源带 `?v=` 版本号参数，Service Worker 升级为 `aura-node-v3`
