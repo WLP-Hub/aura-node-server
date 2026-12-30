@@ -1488,11 +1488,14 @@
             <label style="display:flex;align-items:center;gap:5px;cursor:pointer;">
               <input type="checkbox" id="imp-map-folders" ${isFolder ? 'checked' : ''} /> 文件夹自动映射分类/专栏
             </label>
-            <label style="display:flex;align-items:center;gap:5px;cursor:pointer;">
-              <input type="checkbox" id="imp-strip-root" ${isFolder ? 'checked' : ''} /> 忽略最外层根文件夹
+            <label style="display:flex;align-items:center;gap:5px;cursor:pointer;" title="默认不忽略：所选根目录本身作为第 1 层分类（如 Linux运维全栈教程）">
+              <input type="checkbox" id="imp-strip-root" /> 忽略最外层根文件夹
             </label>
-            <label style="display:flex;align-items:center;gap:5px;cursor:pointer;" title="纯本地规则，不依赖 AI：只有 1 级子目录时，自动同时创建「分类」和同名「专栏 / 系列」">
-              <input type="checkbox" id="imp-auto-both" ${isFolder ? 'checked' : ''} /> 1 级目录同时建专栏/系列
+            <label style="display:flex;align-items:center;gap:5px;cursor:pointer;" title="纯本地规则：只有 1 层目录时，自动同时创建「分类」和同名「专栏 / 系列」">
+              <input type="checkbox" id="imp-auto-both" ${isFolder ? 'checked' : ''} /> 1层同建分类与专栏
+            </label>
+            <label style="display:flex;align-items:center;gap:5px;cursor:pointer;" title="当文件为 0 层散落文件且无 Frontmatter 时，尝试 AI（或本地关键词）兜底归类">
+              <input type="checkbox" id="imp-ai-fallback" checked /> 规则未命中 AI 兜底
             </label>
             <label style="display:flex;align-items:center;gap:5px;">
               <span>状态：</span>
@@ -1547,13 +1550,14 @@
           if (stripRoot && dirs.length >= 1) dirs = dirs.slice(1);
           const cat = mapFolders && dirs.length >= 1 ? (stripOrd(dirs[0]) || dirs[0]) : '';
           const ser = mapFolders && dirs.length >= 2
-            ? dirs.slice(1).map((d) => stripOrd(d) || d).join(' / ')
+            ? dirs.slice(1).map((d) => stripOrd(d) || d).join(' · ')
             : (mapFolders && autoBoth && cat ? cat : '');
+          const depthTag = !mapFolders ? '关闭' : dirs.length === 0 ? '兜底' : dirs.length === 1 ? '1层' : dirs.length === 2 ? '2层' : '3层+';
           if (cat) cats.add(cat);
           if (ser) sers.add(ser);
           return `<div style="display:flex;justify-content:space-between;gap:10px;padding:4px 0;border-bottom:1px solid rgba(148,163,184,.12);">
             <span class="mono" style="overflow-wrap:anywhere;">${esc(rel)}</span>
-            <span class="muted" style="white-space:nowrap;">${cat ? `分类:${esc(cat)}` : '无分类'}${ser ? ` · 专栏:${esc(ser)}` : ''}${ord ? ` · #${ord}` : ''}</span>
+            <span class="muted" style="white-space:nowrap;"><span class="badge small">${depthTag}</span> ${cat ? `分类:${esc(cat)}` : '待兜底'}${ser ? ` · 专栏:${esc(ser)}` : ''}${ord ? ` · #${ord}` : ''}</span>
           </div>`;
         });
         document.getElementById('imp-summary').textContent = `预计识别分类 ${cats.size} 个${cats.size ? `（${Array.from(cats).slice(0, 6).join('、')}${cats.size > 6 ? '…' : ''}）` : ''}，专栏 ${sers.size} 个${sers.size ? `（${Array.from(sers).slice(0, 5).join('、')}${sers.size > 5 ? '…' : ''}）` : ''}。若文章内含 Frontmatter 则优先使用 Frontmatter 字段。`;
@@ -1583,6 +1587,7 @@
         const mapFolders = document.getElementById('imp-map-folders').checked;
         const stripRootFolder = document.getElementById('imp-strip-root').checked;
         const autoCreateBoth = document.getElementById('imp-auto-both').checked;
+        const aiFallback = document.getElementById('imp-ai-fallback').checked;
         const publishImmediately = document.getElementById('imp-status').value === 'published';
         const duplicateStrategy = document.getElementById('imp-dup').value;
 
@@ -1613,7 +1618,7 @@
             );
             const res = await api('/api/admin/posts/import-batch', {
               method: 'POST',
-              body: JSON.stringify({ files: payloadFiles, mapFolders, stripRootFolder, autoCreateBoth, publishImmediately, duplicateStrategy }),
+              body: JSON.stringify({ files: payloadFiles, mapFolders, stripRootFolder, autoCreateBoth, aiFallback, publishImmediately, duplicateStrategy }),
             });
             totalNew += Number(res.count || 0);
             totalUpd += Number(res.updatedCount || 0);

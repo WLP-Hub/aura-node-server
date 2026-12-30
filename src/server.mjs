@@ -42,6 +42,7 @@ import { extractSummary, parseFrontmatter, renderMarkdown } from './markdown.mjs
 import { getSystemStatus, markRequest } from './services/monitor.mjs';
 import { AI_PRESETS, callLLM, collectOpsContext, getAiTokenStats, hasLiveLLM, runKnowledgeQA, runOpsDiagnosis } from './services/ai.mjs';
 import { AI_TOOL_DEFS, executeAiTool, getAutonomyMode, runAIOpsAgent } from './services/aiAgent.mjs';
+import { IGNORE_IMPORT_DIRS, fallbackClassifyPost, resolveFolderRule } from './services/importRules.mjs';
 import { sendWebhook } from './services/webhook.mjs';
 import { getDashboardStats } from './services/stats.mjs';
 import { generateAndSaveReport, startScheduler, stopScheduler } from './services/scheduler.mjs';
@@ -1948,7 +1949,7 @@ async function handleRequest(req, res) {
         return finishLog();
       }
 
-      // 批量导入 Markdown（支持多级文件夹映射分类/专栏、数字前缀排序、重复策略）与全站导出
+      // 批量导入 Markdown（独立本地层级规则 + 未命中时 AI/关键词兜底）
       if (method === 'POST' && pathname === '/api/admin/posts/import-batch') {
         const body = await readJsonBody(req);
         const items = Array.isArray(body.files) ? body.files : [];
@@ -1957,13 +1958,13 @@ async function handleRequest(req, res) {
           return finishLog();
         }
         const mapFolders = body.mapFolders !== false;
+        const stripRootFolder = Boolean(body.stripRootFolder);
+        const autoCreateBoth = body.autoCreateBoth !== false;
+        const keepDirPrefix = Boolean(body.keepDirPrefix);
+        const aiFallback = body.aiFallback !== false;
         const dupStrategy = ['skip', 'overwrite', 'rename'].includes(body.duplicateStrategy) ? body.duplicateStrategy : 'rename';
         const publishImmediately = Boolean(body.publishImmediately);
-        const stripOrderPrefix = (name) => String(name || '').replace(/^\d{1,3}[\s._-]+/, '').trim();
-        const extractOrderPrefix = (name) => {
-          const m = String(name || '').match(/^(\d{1,3})[\s._-]+/);
-          return m ? Number(m[1]) : 0;
-        };
+
         const ensureCategory = (catName) => {
           const name = String(catName || '').trim();
           if (!name) return null;
@@ -1994,45 +1995,42 @@ async function handleRequest(req, res) {
         const skipped = [];
         const createdCategories = new Set();
         const createdSeries = new Set();
+        let aiFallbackCount = 0;
+        let keywordFallbackCount = 0;
         const now = localISO();
-        const ignoreDirs = new Set(['.git', 'node_modules', '.obsidian', '.trash', '__macosx', '.vscode']);
 
         for (const it of items.slice(0, 300)) {
           const relPath = String(it.relativePath || it.filename || '').replace(/\\/g, '/').replace(/^\/+/, '');
           const parts = relPath.split('/').filter(Boolean);
-          if (parts.some((p) => ignoreDirs.has(p.toLowerCase()))) continue;
+          if (parts.some((p) => IGNORE_IMPORT_DIRS.has(p.toLowerCase()))) continue;
           const fileName = parts[parts.length - 1] || String(it.filename || 'import.md');
           if (!/\.(md|markdown)$/i.test(fileName)) continue;
 
           const raw = String(it.markdown || '');
           if (!raw.trim()) continue;
           const { data: meta, body: content } = parseFrontmatter(raw);
-          const baseName = fileName.replace(/\.(md|markdown)$/i, '');
-          const cleanBase = stripOrderPrefix(baseName) || baseName;
-          const title = String(meta.title || cleanBase).trim();
-          const seriesOrder = Number(meta.order || meta.series_order) || extractOrderPrefix(baseName);
 
-          // 目录解析：去掉最外层用户所选的根文件夹（若路径 >= 2 段且来自 webkitRelativePath）
-          let dirParts = parts.slice(0, -1);
-          if (body.stripRootFolder !== false && dirParts.length >= 1) {
-            dirParts = dirParts.slice(1);
-          }
+          // 1) 执行纯本地层级映射规则（0/1/2/3+ 层）
+          const mapped = mapFolders
+            ? resolveFolderRule(relPath, meta, { stripRootFolder, autoCreateBoth, keepDirPrefix })
+            : resolveFolderRule(fileName, meta, { stripRootFolder: false, autoCreateBoth: false, keepDirPrefix });
 
-          const autoCreateBoth = Boolean(body.autoCreateBoth);
-          let catName = '';
-          let seriesName = '';
-          if (meta.categories || meta.category) {
-            catName = String(Array.isArray(meta.categories) ? meta.categories[0] : (meta.categories || meta.category)).trim();
-          } else if (mapFolders && dirParts.length >= 1) {
-            catName = stripOrderPrefix(dirParts[0]) || dirParts[0];
-          }
-          if (meta.series) {
-            seriesName = String(Array.isArray(meta.series) ? meta.series[0] : meta.series).trim();
-          } else if (mapFolders && dirParts.length >= 2) {
-            seriesName = dirParts.slice(1).map((d) => stripOrderPrefix(d) || d).join(' / ');
-          } else if (mapFolders && autoCreateBoth && catName) {
-            // 纯本地规则：仅 1 级目录时同步自动创建同名专栏/系列
-            seriesName = catName;
+          let catName = mapped.category;
+          let seriesName = mapped.series;
+          let tags = [...mapped.tags];
+          const title = mapped.title;
+          const seriesOrder = mapped.seriesOrder;
+          let ruleUsed = mapped.rule;
+
+          // 2) 本地规则与 Frontmatter 均未命中 → AI / 关键词兜底
+          if (!mapped.ruleMatched && aiFallback) {
+            const fb = await fallbackClassifyPost({ title, content, allowAI: true });
+            catName = fb.category || catName;
+            seriesName = fb.series || seriesName;
+            if (!tags.length && fb.tags?.length) tags = fb.tags;
+            ruleUsed = fb.source;
+            if (fb.source === 'ai_fallback') aiFallbackCount += 1;
+            else keywordFallbackCount += 1;
           }
 
           const catExisted = catName ? Boolean(db.prepare('SELECT id FROM categories WHERE name = ?').get(catName)) : true;
@@ -2046,16 +2044,6 @@ async function handleRequest(req, res) {
           if (!slug) slug = `post-${Date.now().toString(36).slice(-5)}-${imported.length}`;
           const existingPost = db.prepare('SELECT id FROM posts WHERE slug = ?').get(slug);
           const summary = String(meta.description || meta.summary || extractSummary(content));
-          const tags = Array.isArray(meta.tags)
-            ? meta.tags
-            : typeof meta.tags === 'string'
-              ? meta.tags.split(/[,，]/).map((t) => t.trim()).filter(Boolean)
-              : [];
-          // 若 Frontmatter 未写标签且有子目录，自动补充最内层目录名作为标签
-          if (!tags.length && mapFolders && dirParts.length >= 1) {
-            const innerTag = stripOrderPrefix(dirParts[dirParts.length - 1]) || dirParts[dirParts.length - 1];
-            if (innerTag) tags.push(innerTag);
-          }
 
           if (existingPost) {
             if (dupStrategy === 'skip') {
@@ -2067,7 +2055,7 @@ async function handleRequest(req, res) {
                 'UPDATE posts SET title = ?, summary = ?, content_md = ?, category_id = ?, series_id = ?, series_order = ?, status = ?, updated_at = ? WHERE id = ?'
               ).run(title, summary, content, categoryId, seriesId, seriesOrder, publishImmediately ? 'published' : 'draft', now, existingPost.id);
               setPostTags(existingPost.id, tags);
-              updated.push({ id: existingPost.id, slug, title, category: catName, series: seriesName });
+              updated.push({ id: existingPost.id, slug, title, category: catName, series: seriesName, rule: ruleUsed });
               continue;
             }
             slug = `${slug}-${Date.now().toString(36).slice(-4)}-${imported.length}`;
@@ -2079,13 +2067,13 @@ async function handleRequest(req, res) {
             .run(slug, title, summary, content, categoryId, seriesId, seriesOrder, publishImmediately ? 'published' : 'draft', user.id, publishAt, now, now);
           const postId = Number(info.lastInsertRowid);
           setPostTags(postId, tags);
-          imported.push({ id: postId, slug, title, category: catName, series: seriesName });
+          imported.push({ id: postId, slug, title, category: catName, series: seriesName, rule: ruleUsed });
         }
         recordAuditLog({
           operator: user.username,
           module: 'posts',
           action: 'import_batch',
-          detail: { imported: imported.length, updated: updated.length, skipped: skipped.length, mapFolders, dupStrategy },
+          detail: { imported: imported.length, updated: updated.length, skipped: skipped.length, aiFallbackCount, keywordFallbackCount, stripRootFolder, autoCreateBoth },
           ip,
         });
         bytesSent = sendJson(res, 201, {
@@ -2093,6 +2081,8 @@ async function handleRequest(req, res) {
           count: imported.length,
           updatedCount: updated.length,
           skippedCount: skipped.length,
+          aiFallbackCount,
+          keywordFallbackCount,
           createdCategories: Array.from(createdCategories),
           createdSeries: Array.from(createdSeries),
           imported,
