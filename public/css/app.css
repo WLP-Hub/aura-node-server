@@ -1015,3 +1015,15 @@ body {
   border: 1px solid var(--border);
   scroll-behavior: smooth;
 }
+
+/* 防止操作按钮文字换行 */
+#ai-chat-form .btn,
+.ai-action-card,
+.btn {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+#ai-chat-form input {
+  min-width: 0;
+  flex: 1;
+}
