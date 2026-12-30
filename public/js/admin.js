@@ -769,7 +769,7 @@
     const cur = preselect || hostList[0] || { name: '本地虚拟机', ip: location.hostname || '10.0.0.112', port: 22, username: 'root' };
     const subTabs = [
       ['assets', `🖥 主机资产 (${hostList.length})`],
-      ['terminal', '⚡ 远程诊断终端'],
+      ['terminal', '💻 WebSSH 终端'],
       ['templates', '📋 连接模板 / SCP'],
       ['keys', `🔑 密钥托管${keyInfo.exists ? ' (已就绪)' : ''}`],
       ['acl', `🛡 命令 ACL (${aclList.length})`],
@@ -873,28 +873,126 @@
       }));
     } else if (subTab === 'terminal') {
       panel.innerHTML = `
-        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;margin-bottom:10px;">
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin-bottom:10px;">
           <select id="bs-t-sel">${hostList.map((h, i) => `<option value="${i}" ${h.ip === cur.ip ? 'selected' : ''}>${esc(h.name)} (${esc(h.ip)})</option>`).join('')}</select>
           <input id="bs-t-ip" value="${esc(cur.ip)}" placeholder="目标 IP" />
           <input id="bs-t-port" type="number" value="${esc(cur.port)}" placeholder="端口" />
           <input id="bs-t-user" value="${esc(cur.username)}" placeholder="用户" />
           <button type="button" class="btn small" id="bs-t-probe">检测连通</button>
         </div>
-        <div id="bs-t-status" class="small muted" style="margin-bottom:8px;"></div>
-        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;">
-          ${[['uptime', '负载 uptime'], ['free', '内存 free -h'], ['disk', '磁盘 df -h'], ['uname', '内核 uname -a'], ['ports', '端口 ss -tlnp'], ['docker', '容器 docker ps'], ['top_cpu', 'Top CPU'], ['top_mem', 'Top 内存'], ['last_logins', '最近登录'], ['failed_ssh', 'SSH 失败日志'], ['systemd_failed', '失败服务'], ['dmesg_oom', 'OOM 检查']].map(([k, l]) => `<button type="button" class="btn small" data-bs-exec="${k}">${l}</button>`).join('')}
+        <div id="bs-t-status" class="small muted" style="margin-bottom:8px;">💡 提示：已接入 <strong>ACL 命令防火墙</strong>、<strong>工作目录保持</strong> 与 <strong>全程审计</strong>。使用免密模式前请先在「🔑 密钥托管」复制公钥授权到目标主机。</div>
+        <div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:10px;">
+          ${[['uptime', 'uptime'], ['free -h', 'free -h'], ['df -h', 'df -h'], ['pwd', 'pwd'], ['ls -la', 'ls -la'], ['docker ps', 'docker ps'], ['ss -tlnp', 'ss -tlnp'], ['uname -a', 'uname -a'], ['ps aux --sort=-%cpu | head -n 10', 'Top CPU']].map(([cmd, lbl]) => `<button type="button" class="btn small" data-ws-quick="${esc(cmd)}">${esc(lbl)}</button>`).join('')}
         </div>
-        <div class="code-viewer">
-          <div class="code-viewer-head"><span id="bs-term-title">终端就绪（只读白名单，全程审计）</span><button type="button" class="btn small" id="bs-term-copy">复制输出</button></div>
-          <pre id="bs-term-out" style="min-height:170px;max-height:420px;white-space:pre-wrap;">选择主机并点击上方诊断命令执行…</pre>
+        <div class="code-viewer" style="border-radius:12px;">
+          <div class="code-viewer-head">
+            <div style="display:flex;align-items:center;">
+              <span class="code-viewer-dots"><i style="background:#ef4444;"></i><i style="background:#f59e0b;"></i><i style="background:#10b981;"></i></span>
+              <span id="bs-term-title" class="mono">WebSSH · ${esc(cur.username)}@${esc(cur.ip)}:${esc(cur.port)}</span>
+            </div>
+            <div style="display:flex;gap:6px;">
+              <button type="button" class="btn small" id="bs-term-clear">清屏</button>
+              <button type="button" class="btn small" id="bs-term-dl">导出</button>
+              <button type="button" class="btn small" id="bs-term-copy">复制</button>
+            </div>
+          </div>
+          <pre id="bs-term-out" style="min-height:240px;max-height:420px;white-space:pre-wrap;overflow-y:auto;padding:12px 14px !important;">欢迎使用 AURA 堡垒机 WebSSH 交互终端！
+输入命令按回车执行（支持 ↑/↓ 翻阅历史命令，输入 clear 清屏）。
+</pre>
+          <form id="ws-form" style="display:flex;gap:8px;align-items:center;padding:10px 14px;background:rgba(15,23,42,.95);border-top:1px solid rgba(148,163,184,.18);">
+            <span id="ws-prompt" class="mono small" style="color:#10b981;white-space:nowrap;">${esc(cur.username)}@${esc(cur.ip)}:~$</span>
+            <input id="ws-input" placeholder="输入 Shell 命令回车执行…" autocomplete="off" style="flex:1;background:transparent;border:0;color:#e2e8f0;font-family:ui-monospace,monospace;outline:none;padding:4px;" />
+            <button type="submit" class="btn btn-primary small">执行</button>
+          </form>
         </div>`;
+
       const sel = document.getElementById('bs-t-sel');
       const ipIn = document.getElementById('bs-t-ip');
       const portIn = document.getElementById('bs-t-port');
       const userIn = document.getElementById('bs-t-user');
+      const termOut = document.getElementById('bs-term-out');
+      const termTitle = document.getElementById('bs-term-title');
+      const promptEl = document.getElementById('ws-prompt');
+      const wsIn = document.getElementById('ws-input');
+      let cwd = '';
+      const cmdHist = [];
+      let histIdx = 0;
+
+      const updatePrompt = () => {
+        promptEl.textContent = `${userIn.value.trim() || 'root'}@${ipIn.value.trim() || 'host'}:${cwd || '~'}$`;
+        termTitle.textContent = `WebSSH · ${userIn.value.trim() || 'root'}@${ipIn.value.trim() || 'host'}:${portIn.value || 22}`;
+      };
       sel.onchange = () => {
         const h = hostList[Number(sel.value)];
-        if (h) { ipIn.value = h.ip; portIn.value = h.port; userIn.value = h.username; }
+        if (h) { ipIn.value = h.ip; portIn.value = h.port; userIn.value = h.username; cwd = ''; updatePrompt(); }
+      };
+      [ipIn, portIn, userIn].forEach((i) => i.addEventListener('input', updatePrompt));
+
+      const appendLog = (text) => {
+        termOut.textContent += text;
+        termOut.scrollTop = termOut.scrollHeight;
+      };
+
+      const runWebCmd = async (command, confirmWarn = false) => {
+        const cmd = String(command || '').trim();
+        if (!cmd) return;
+        if (cmd === 'clear') { termOut.textContent = ''; return; }
+        if (!confirmWarn) {
+          cmdHist.push(cmd);
+          histIdx = cmdHist.length;
+          appendLog(`\n${promptEl.textContent} ${cmd}\n`);
+        }
+        try {
+          const r = await api('/api/admin/bastion/webssh/exec', {
+            method: 'POST',
+            body: JSON.stringify({
+              ip: ipIn.value.trim(),
+              port: Number(portIn.value) || 22,
+              username: userIn.value.trim() || 'root',
+              command: cmd,
+              cwd,
+              confirmWarn,
+            }),
+          });
+          if (r.needConfirm) {
+            if (confirm(`⚠️ ${r.message}`)) return runWebCmd(cmd, true);
+            appendLog(`[已取消高危命令]\n`);
+            return;
+          }
+          if (r.cwd) { cwd = r.cwd; updatePrompt(); }
+          appendLog(`${r.output || '(无输出)'}\n`);
+          if (!r.ok && r.tip) appendLog(`💡 ${r.tip}\n`);
+        } catch (err) {
+          appendLog(`${err.message}\n`);
+        }
+      };
+
+      document.getElementById('ws-form').onsubmit = (e) => {
+        e.preventDefault();
+        const cmd = wsIn.value;
+        wsIn.value = '';
+        runWebCmd(cmd);
+      };
+      wsIn.addEventListener('keydown', (e) => {
+        if (e.key === 'ArrowUp' && cmdHist.length) {
+          e.preventDefault();
+          histIdx = Math.max(0, histIdx - 1);
+          wsIn.value = cmdHist[histIdx] || '';
+        } else if (e.key === 'ArrowDown' && cmdHist.length) {
+          e.preventDefault();
+          histIdx = Math.min(cmdHist.length, histIdx + 1);
+          wsIn.value = cmdHist[histIdx] || '';
+        }
+      });
+      panel.querySelectorAll('[data-ws-quick]').forEach((b) => (b.onclick = () => runWebCmd(b.dataset.wsQuick)));
+      document.getElementById('bs-term-clear').onclick = () => { termOut.textContent = ''; };
+      document.getElementById('bs-term-copy').onclick = () => window.auraCopy(termOut.textContent, '已复制终端输出 ✓');
+      document.getElementById('bs-term-dl').onclick = () => {
+        const blob = new Blob([termOut.textContent], { type: 'text/plain;charset=utf-8' });
+        const u = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = u; a.download = `webssh-${ipIn.value.trim() || 'session'}.log`; a.click();
+        setTimeout(() => URL.revokeObjectURL(u), 1000);
       };
       document.getElementById('bs-t-probe').onclick = async () => {
         const st = document.getElementById('bs-t-status');
@@ -902,21 +1000,7 @@
         const r = await api('/api/admin/bastion/probe', { method: 'POST', body: JSON.stringify({ ip: ipIn.value.trim(), port: Number(portIn.value) }) });
         st.textContent = r.ok ? `🟢 可达 · ${r.latencyMs}ms ${r.banner ? `· ${r.banner}` : ''}` : `🔴 不可达 · ${r.error}`;
       };
-      const termOut = document.getElementById('bs-term-out');
-      const termTitle = document.getElementById('bs-term-title');
-      document.getElementById('bs-term-copy').onclick = () => window.auraCopy(termOut.textContent, '已复制终端输出 ✓');
-      panel.querySelectorAll('[data-bs-exec]').forEach((b) => {
-        b.onclick = async () => {
-          termTitle.textContent = `执行中：${userIn.value}@${ipIn.value} -> ${b.dataset.bsExec}`;
-          termOut.textContent = '正在执行…';
-          const r = await api('/api/admin/bastion/exec', {
-            method: 'POST',
-            body: JSON.stringify({ ip: ipIn.value.trim(), port: Number(portIn.value), username: userIn.value.trim(), cmdKey: b.dataset.bsExec }),
-          });
-          termTitle.textContent = `${r.ok ? '🟢' : '⚠️'} ${r.target} $ ${r.cmd} (${r.latencyMs || 0}ms)`;
-          termOut.textContent = r.ok ? (r.output || '(无输出)') : `${r.output}\n\n💡 ${r.tip || ''}`;
-        };
-      });
+      wsIn.focus();
     } else if (subTab === 'templates') {
       panel.innerHTML = `
         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;margin-bottom:10px;">

@@ -1488,6 +1488,122 @@ async function handleRequest(req, res) {
         return finishLog();
       }
 
+      // 堡垒机：WebSSH 交互式命令行（免密 ED25519 + 强制 bastion_acl 防火墙校验 + cwd 保持 + 全程审计）
+      if (method === 'POST' && pathname === '/api/admin/bastion/webssh/exec') {
+        const body = await readJsonBody(req);
+        const hostIp = String(body.ip || '').trim();
+        const hostPort = Math.max(1, Math.min(65535, Number(body.port) || 22));
+        const sshUser = String(body.username || 'root').trim();
+        const cmd = String(body.command || '').trim();
+        const cwd = String(body.cwd || '').trim();
+        const confirmWarn = body.confirmWarn === true;
+
+        if (!cmd) {
+          bytesSent = sendJson(res, 400, { error: '命令不能为空' });
+          return finishLog();
+        }
+        if (cmd.length > 500) {
+          bytesSent = sendJson(res, 400, { error: '单条命令长度不得超过 500 字符' });
+          return finishLog();
+        }
+        if (!hostIp || !/^[a-zA-Z0-9._-]+$/.test(hostIp) || !/^[a-zA-Z0-9._-]+$/.test(sshUser)) {
+          bytesSent = sendJson(res, 400, { error: '无效的主机或用户名格式' });
+          return finishLog();
+        }
+
+        // 1. 强制经过 bastion_acl 命令防火墙规则校验
+        const aclRules = db.prepare('SELECT * FROM bastion_acl WHERE enabled = 1').all();
+        for (const rule of aclRules) {
+          try {
+            const re = new RegExp(rule.pattern, 'i');
+            if (re.test(cmd)) {
+              if (rule.action === 'deny') {
+                recordAuditLog({
+                  operator: user.username,
+                  module: 'bastion',
+                  action: 'webssh_denied',
+                  status: 'blocked',
+                  reason: rule.name,
+                  detail: { target: `${sshUser}@${hostIp}:${hostPort}`, cmd, rule: rule.name },
+                  ip,
+                });
+                bytesSent = sendJson(res, 403, {
+                  ok: false,
+                  blocked: true,
+                  rule: rule.name,
+                  level: rule.level,
+                  output: `🛑 已被堡垒机 ACL 规则拦截：[${rule.level}] ${rule.name}`,
+                });
+                return finishLog();
+              }
+              if (rule.action === 'warn' && !confirmWarn) {
+                bytesSent = sendJson(res, 200, {
+                  ok: false,
+                  needConfirm: true,
+                  rule: rule.name,
+                  level: rule.level,
+                  message: `命中高危提醒规则「${rule.name}」，确认继续执行？`,
+                });
+                return finishLog();
+              }
+            }
+          } catch {
+            // 忽略无效正则规则
+          }
+        }
+
+        // 2. 组装带工作目录追踪的安全远程执行命令
+        const safeCwd = cwd && /^[a-zA-Z0-9/._~-]+$/.test(cwd) ? cwd : '';
+        const marker = '__AURA_CWD__';
+        const wrapped = `${safeCwd ? `cd "${safeCwd}" 2>/dev/null; ` : ''}${cmd}; _rc=$?; printf "\\n${marker}:%s\\n" "$(pwd)"; exit $_rc`;
+        const sshArgs = [
+          '-o', 'BatchMode=yes',
+          '-o', 'StrictHostKeyChecking=no',
+          '-o', 'UserKnownHostsFile=/dev/null',
+          '-o', 'ConnectTimeout=5',
+          ...(fs.existsSync(bastionPriv) ? ['-i', bastionPriv] : []),
+          '-p', String(hostPort),
+          `${sshUser}@${hostIp}`,
+          wrapped,
+        ];
+        const t0 = Date.now();
+        const execOut = await new Promise((resolve) => {
+          execFile('ssh', sshArgs, { timeout: 15000, maxBuffer: 512 * 1024 }, (err, stdout, stderr) => {
+            const rawOut = String(stdout || '');
+            let nextCwd = safeCwd || '~';
+            let cleaned = rawOut;
+            const m = rawOut.match(new RegExp(`\\n?${marker}:([^\\n]+)\\n?$`));
+            if (m) {
+              nextCwd = m[1].trim();
+              cleaned = rawOut.slice(0, m.index);
+            }
+            const errText = String(stderr || '');
+            const merged = [cleaned, errText && !errText.includes('Permanently added') ? errText : ''].filter(Boolean).join('\n');
+            if (err && !m) {
+              resolve({
+                ok: false,
+                cwd: nextCwd,
+                output: merged || err.message,
+                tip: '请确认已将「🔑 密钥托管」中的 ED25519 公钥添加到目标主机 ~/.ssh/authorized_keys。',
+              });
+            } else {
+              resolve({ ok: !err, cwd: nextCwd, output: merged, exitCode: err?.code ?? 0 });
+            }
+          });
+        });
+        const latencyMs = Date.now() - t0;
+        recordAuditLog({
+          operator: user.username,
+          module: 'bastion',
+          action: 'webssh_exec',
+          status: execOut.ok ? 'success' : 'failed',
+          detail: { target: `${sshUser}@${hostIp}:${hostPort}`, cmd: cmd.slice(0, 120), latencyMs },
+          ip,
+        });
+        bytesSent = sendJson(res, 200, { ...execOut, cmd, latencyMs, target: `${sshUser}@${hostIp}:${hostPort}` });
+        return finishLog();
+      }
+
       // 跳板机：查询最近跳板机审计记录（会话回放列表）
       if (method === 'GET' && pathname === '/api/admin/bastion/history') {
         const rows = db.prepare("SELECT time, operator, action, status, detail_json FROM audit_logs WHERE module = 'bastion' ORDER BY id DESC LIMIT 15").all();
