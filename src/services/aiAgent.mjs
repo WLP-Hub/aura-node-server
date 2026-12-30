@@ -411,10 +411,43 @@ function shouldAutoExecute(risk) {
   return false;
 }
 
+/** V3 内置行业知识库：Docker 退出码诊断字典 */
+export const DOCKER_EXIT_CODES = {
+  0: '正常退出（任务执行完成）',
+  1: '应用内部错误（未捕获异常/配置错误），建议检查 docker logs',
+  2: 'Shell 内建命令用法或语法错误',
+  125: 'Docker 引擎自身错误（如无效参数/端口冲突）',
+  126: '命令无法执行（权限不足或非可执行文件）',
+  127: '命令不存在（CMD/ENTRYPOINT 路径缺失）',
+  137: 'OOM Killed（SIGKILL 信号 9），内存超限被内核强杀，请排查 dmesg -T | grep oom 并调整限额',
+  143: '优雅停止（SIGTERM 信号 15），正常 stop 或编排缩容/重启',
+};
+
+/** V3 内置行业知识库：HTTP 状态码异常定位指南 */
+export const HTTP_STATUS_HINTS = {
+  400: '请求参数/格式异常，排查客户端 Payload 或反代配置',
+  401: '未授权或 Token 过期，检查会话/API Key',
+  403: '权限拒绝/ACL 或 IP 黑名单拦截，排查安全策略与白名单',
+  404: '路由不存在或扫描器探测（重点关注 .env/.git/wp-admin）',
+  429: '触发限流保护，排查客户端重试风暴或恶意并发',
+  500: '服务端未捕获异常，立即查看应用错误日志与堆栈',
+  502: '反向代理无法连通上游容器/进程，排查容器是否崩溃或端口变更',
+  503: '服务不可用或连接池耗尽/熔断触发',
+  504: '上游响应超时，排查慢 SQL 或外部依赖延迟',
+};
+
+/** 计算延迟分位数（p50 / p95 / p99），遵循 Google SRE 黄金信号规范 */
+export function calcPercentiles(values = []) {
+  const nums = values.filter((v) => Number.isFinite(Number(v)) && Number(v) >= 0).map(Number).sort((a, b) => a - b);
+  if (!nums.length) return { p50: 0, p95: 0, p99: 0 };
+  const pick = (p) => nums[Math.min(nums.length - 1, Math.floor((p / 100) * nums.length))];
+  return { p50: Math.round(pick(50)), p95: Math.round(pick(95)), p99: Math.round(pick(99)) };
+}
+
 /**
- * 增强版内置离线规则引擎（aura-rule-engine-v2）
- * 不依赖外部 API Key，也能理解中文运维意图、调用真实工具采集数据、
- * 自动执行低风险动作，并为中风险变更生成可一键确认的 Action Card。
+ * 增强版内置离线规则引擎 V3（aura-rule-engine-v3）
+ * 融合：Google SRE 四大黄金信号（Latency p50/p95/p99 / Traffic / Errors / Saturation）、
+ * Brendan Gregg USE 方法、Docker 退出码知识库、HTTP 异常分类与扫描器特征识别。
  */
 export async function runEnhancedOfflineAgent(message) {
   const text = String(message || '').trim();
@@ -426,7 +459,7 @@ export async function runEnhancedOfflineAgent(message) {
 
   const runTrace = async (name, args = {}) => {
     try {
-      const data = await executeAiTool(name, args, { operator: 'ai-offline-v2' });
+      const data = await executeAiTool(name, args, { operator: 'ai-offline-v3' });
       toolTraces.push({ tool: name, risk: getToolDef(name)?.risk || 'low', ok: true, summary: getToolDef(name)?.label || name });
       return data;
     } catch (err) {
@@ -458,30 +491,71 @@ export async function runEnhancedOfflineAgent(message) {
   const wantErrors = /报错|错误|异常|慢|延迟|卡顿|4xx|5xx|404|500|攻击|爬虫|暴刷/i.test(lower);
   const wantOverview = /巡检|健康|状态|概览|日报|怎么了|怎么样|流量|cpu|内存|磁盘|数据库|pv|uv/i.test(lower);
 
+  const wantCron = /cron|定时任务|计划任务/i.test(lower);
+  const wantSsl = /ssl|tls|证书|到期/i.test(lower);
+  const wantExitCode = /exit\s*code|退出码|\b(125|126|127|137|143)\b|\boom\b|sigkill|sigterm/i.test(lower);
+
   if (wantHelp) {
     return {
       ok: true,
       mode: 'offline',
-      model: 'aura-rule-engine-v2',
+      model: 'aura-rule-engine-v3',
       autonomyMode: mode,
       toolTraces: [],
       actionCards: [],
       reply: [
-        '### 🤖 AURA AIOps 离线规则引擎 v2 使用指南',
-        '无需填写外部 API Key，你也可以直接对我说自然语言指令：',
-        '- **全站巡检**：`全面巡检一下当前网站状态`',
-        '- **异常与慢接口**：`看看今天为什么慢 / 有没有报错和异常 IP`',
-        '- **容器运维**：`查看所有容器状态`、`重启容器 xxx`、`清理悬空镜像`',
+        '### 🤖 AURA AIOps 离线规则引擎 V3 使用指南',
+        '融合 **Google SRE 四大黄金信号（p50/p95/p99）**、**USE 方法**、**HTTP 异常字典** 与 **Docker 退出码知识库**，无需 API Key：',
+        '- **全站巡检**：`全面巡检一下当前网站状态`（输出黄金信号表格 + 健康评分）',
+        '- **异常与慢接口**：`看看今天为什么慢 / 有没有报错和扫描探测`',
+        '- **Docker 故障**：`查看所有容器状态`、`退出码 137 是什么原因`、`重启容器 xxx`',
         '- **安全与封禁**：`做一次安全审计评分`、`封禁 1.2.3.4`、`解封 1.2.3.4`、`查看黑名单`',
         '- **备份与清理**：`立即备份数据库`、`清理 30 天前的日志`、`扫描孤儿图片`',
-        '- **内容与 SEO**：`检测 SEO 问题`、`查看草稿箱`',
-        '- **拨测与堡垒机**：`查看拨测状态`、`查看堡垒机主机`、`测试 Webhook 推送`',
-        `\n> 当前自治策略：**\`${mode}\`**（可在上方下拉切换：\`suggest\` 仅建议 / \`semi\` 半自动确认卡片 / \`auto_low\` 低风险自动执行）。`,
+        '- **运维扩展**：`查看定时任务`、`检查 SSL 证书`、`查看拨测状态`、`查看堡垒机主机`',
+        `\n> 当前自治策略：**\`${mode}\`**（\`suggest\` 仅建议 / \`semi\` 半自动确认卡片 / \`auto_low\` 低风险自动执行）。`,
       ].join('\n'),
     };
   }
 
   let matchedAny = false;
+
+  // V3 专属：Docker 退出码快速诊断
+  if (wantExitCode) {
+    matchedAny = true;
+    const cm = lower.match(/\b(0|1|2|125|126|127|137|143)\b/);
+    if (cm && DOCKER_EXIT_CODES[Number(cm[1])]) {
+      const code = Number(cm[1]);
+      sections.push(`#### 🐳 Docker 退出码 \`${code}\` 诊断\n- **原因与建议**：${DOCKER_EXIT_CODES[code]}\n- **常用排查命令**：\`docker inspect <容器> --format='{{.State.ExitCode}} {{.State.OOMKilled}}'\` · \`docker logs --tail=120 <容器>\``);
+    } else if (/oom|sigkill/i.test(lower)) {
+      sections.push(`#### 🐳 OOM Killed（退出码 \`137\`）排查\n- ${DOCKER_EXIT_CODES[137]}\n- 建议命令：\`dmesg -T | grep -i -E "oom|killed" | tail -n 15\``);
+    } else {
+      sections.push(`#### 🐳 Docker 常见退出码速查\n` + Object.entries(DOCKER_EXIT_CODES).map(([k, v]) => `- **\`${k}\`**：${v}`).join('\n'));
+    }
+  }
+
+  // V3 专属：Cron 定时任务巡检
+  if (wantCron) {
+    matchedAny = true;
+    const jobs = getDB().prepare('SELECT name, schedule, action_type, enabled, last_status, last_duration_ms FROM cron_jobs ORDER BY id DESC LIMIT 15').all();
+    sections.push(
+      `#### ⏱ Cron 定时任务态势（共 ${jobs.length} 个）\n` +
+      (jobs.length
+        ? jobs.map((j) => `- ${j.enabled ? '🟢' : '⚪'} **${j.name}** \`${j.schedule}\` → \`${j.action_type}\`（上次：${j.last_status || '未运行'} ${j.last_duration_ms || 0}ms）`).join('\n')
+        : '- 暂未配置自定义 Cron 任务，可在「堡垒与容器 → Cron 定时任务」添加。')
+    );
+  }
+
+  // V3 专属：SSL 证书监控
+  if (wantSsl) {
+    matchedAny = true;
+    const domains = getDB().prepare('SELECT host, port, last_days_left, last_checked_at FROM ssl_domains ORDER BY last_days_left ASC LIMIT 15').all();
+    sections.push(
+      `#### 🔐 SSL 证书到期态势（共 ${domains.length} 个）\n` +
+      (domains.length
+        ? domains.map((d) => `- ${(d.last_days_left ?? 99) < 7 ? '🔴' : (d.last_days_left ?? 99) < 30 ? '🟡' : '🟢'} **${d.host}:${d.port}** — 剩余 **${d.last_days_left ?? '-'} 天**`).join('\n')
+        : '- 暂未添加监测域名，可在「拨测与日志 → SSL 证书监控」添加。')
+    );
+  }
 
   // 1. 封禁 / 解封 IP
   if (wantUnblock && targetIp) {
@@ -664,22 +738,33 @@ export async function runEnhancedOfflineAgent(message) {
       const st = status.storage || {};
       const suspicious = (status.topIPs || []).filter((x) => x.errors >= 10 || x.hits >= 120);
 
-      // 健康度快速评分
+      // 计算 Google SRE 黄金信号（含 p50/p95/p99 尾延迟）
+      const latRows = getDB().prepare("SELECT latency_ms FROM access_logs WHERE date_key = ? AND path NOT IN ('/api/health','/metrics','/api/zabbix') ORDER BY id DESC LIMIT 500").all(t.date || localDateKey());
+      const pcts = calcPercentiles(latRows.map((r) => r.latency_ms));
+      const totalReq = Math.max(1, Number(t.pv || 0));
+      const errRate = Math.round(((Number(t.err4xx || 0) + Number(t.err5xx || 0)) / totalReq) * 1000) / 10;
+      const cpuRatio = status.cpus ? Math.round((((status.loadAvg?.[0] || 0) / status.cpus) * 100)) : 0;
+
+      // 健康度综合评分（Golden Signals + USE 加权）
       let healthScore = 100;
       if ((mem.systemUsedPct || 0) > 85) healthScore -= 20;
       else if ((mem.systemUsedPct || 0) > 70) healthScore -= 8;
+      if (cpuRatio > 90) healthScore -= 15;
       if ((t.err5xx || 0) > 5) healthScore -= 25;
       else if ((t.err5xx || 0) > 0) healthScore -= 10;
-      if ((t.avgLatencyMs || 0) > 400) healthScore -= 12;
+      if (pcts.p95 > 800) healthScore -= 12;
+      else if ((t.avgLatencyMs || 0) > 400) healthScore -= 8;
       if (suspicious.length > 0) healthScore -= 10;
       healthScore = Math.max(0, healthScore);
 
+      const sigBadge = (ok, warn) => (ok ? '🟢 HEALTHY' : warn ? '🟡 WARN' : '🔴 CRITICAL');
       sections.unshift(
-        `#### 📊 全站健康巡检快照（综合评分 **${healthScore}/100**）\n` +
-        `- **运行时长**：${Math.floor((status.uptimeSec || 0) / 60)} 分钟 · **CPU 负载**：${(status.loadAvg || []).join(' / ')}（${status.cpus || '-'} 核）\n` +
-        `- **系统内存**：**${mem.systemUsedPct ?? '-'}%**（进程 RSS ${mem.rssMB ?? '-'} MB） · **DB 体积**：${st.dbSizeKB ?? 0} KB\n` +
-        `- **今日流量（${t.date || localDateKey()}）**：PV **${t.pv ?? 0}** / UV **${t.uv ?? 0}** / 平均延迟 **${t.avgLatencyMs ?? 0} ms**\n` +
-        `- **错误分布**：4xx = **${t.err4xx ?? 0}**，5xx = **${t.err5xx ?? 0}**`
+        `#### 📊 AURA SRE 黄金信号巡检（综合评分 **${healthScore}/100**）\n\n` +
+        `| 黄金信号 | 实时指标 | 状态 |\n|---|---|---|\n` +
+        `| **Latency（尾延迟）** | p50 **${pcts.p50}ms** · p95 **${pcts.p95}ms** · p99 **${pcts.p99}ms** | ${sigBadge(pcts.p95 < 300, pcts.p95 < 800)} |\n` +
+        `| **Traffic（真实流量）** | PV **${t.pv ?? 0}** · UV **${t.uv ?? 0}**（已过滤探活噪音） | 🟢 OK |\n` +
+        `| **Errors（错误率）** | 4xx **${t.err4xx ?? 0}** · 5xx **${t.err5xx ?? 0}**（总错误率 **${errRate}%**） | ${sigBadge((t.err5xx || 0) === 0 && errRate < 5, (t.err5xx || 0) < 5)} |\n` +
+        `| **Saturation（饱和度）** | CPU 负载 **${cpuRatio}%**（${status.cpus || '-'} 核）· 内存 **${mem.systemUsedPct ?? '-'}%** · DB **${st.dbSizeKB ?? 0} KB** | ${sigBadge((mem.systemUsedPct || 0) < 75 && cpuRatio < 75, (mem.systemUsedPct || 0) < 88)} |`
       );
 
       if (suspicious.length) {
@@ -706,7 +791,19 @@ export async function runEnhancedOfflineAgent(message) {
         sections.push(`#### 🐢 慢请求 Top 5（≥300ms）\n` + slow.map((x) => `- \`${x.method} ${x.url}\` — **${x.latency_ms}ms**（${x.status}）`).join('\n'));
       }
       if (errs.length) {
-        sections.push(`#### ❌ 最近错误请求\n` + errs.map((x) => `- \`${x.status}\` ${x.method} \`${x.url}\`（${x.ip}）`).join('\n'));
+        const byCode = {};
+        const scanHits = [];
+        for (const x of errData.recentErrors || []) {
+          byCode[x.status] = (byCode[x.status] || 0) + 1;
+          if (/(\.env|\.git|wp-admin|phpmyadmin|\/etc\/passwd|\.\.\/)/i.test(String(x.url || ''))) {
+            scanHits.push(`${x.ip} → \`${x.url}\``);
+          }
+        }
+        const diagLines = Object.entries(byCode).map(([code, cnt]) => `- **HTTP \`${code}\`** × ${cnt}：${HTTP_STATUS_HINTS[Number(code)] || '建议结合应用日志排查'}`);
+        sections.push(`#### ❌ HTTP 异常状态码诊断\n${diagLines.join('\n')}`);
+        if (scanHits.length) {
+          sections.push(`#### 🕵️ 检测到疑似扫描器/漏洞探测特征\n${scanHits.slice(0, 5).map((s) => `- ${s}`).join('\n')}`);
+        }
       }
     }
   }
@@ -714,11 +811,11 @@ export async function runEnhancedOfflineAgent(message) {
   return {
     ok: true,
     mode: 'offline',
-    model: 'aura-rule-engine-v2',
+    model: 'aura-rule-engine-v3',
     autonomyMode: mode,
     toolTraces,
     actionCards,
-    reply: sections.join('\n\n') + '\n\n> ⚡ 由内置增强离线规则引擎 `aura-rule-engine-v2` 实时采集分析；配置外部 LLM Key 后可开启多轮 Function Calling 深度推理。',
+    reply: sections.join('\n\n') + '\n\n> ⚡ 由内置增强离线规则引擎 `aura-rule-engine-v3`（Google SRE 黄金信号 · USE 方法 · HTTP/Docker 知识库）实时分析。',
   };
 }
 

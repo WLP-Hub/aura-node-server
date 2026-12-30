@@ -6,6 +6,7 @@ import { buildZipBuffer } from '../src/services/zip.mjs';
 import { checkSpamContent, COMPOSE_TEMPLATES } from '../src/services/v29.mjs';
 import { computeLineDiff, buildSearchSnippet } from '../src/services/v30.mjs';
 import { estimateTokens } from '../src/services/ai.mjs';
+import { calcPercentiles, DOCKER_EXIT_CODES, HTTP_STATUS_HINTS } from '../src/services/aiAgent.mjs';
 
 test('importRules: maps 0/1/2/3+ directory depths accurately', () => {
   const flat = resolveFolderRule('笔记.md', {}, { stripRootFolder: false, autoCreateBoth: true });
@@ -66,4 +67,12 @@ test('public/js/md.js: renders headings, bold, code, and table safely', () => {
   assert.ok(html.includes('<code>code</code>'));
   assert.ok(html.includes('<table>'));
   assert.ok(!html.includes('<script>'));
+});
+
+test('aiAgent V3: calcPercentiles, Docker exit codes, and HTTP status hints', () => {
+  const p = calcPercentiles([10, 20, 30, 40, 50, 60, 70, 80, 90, 1000]);
+  assert.ok(p.p50 >= 50 && p.p50 <= 60);
+  assert.equal(p.p99, 1000);
+  assert.ok(DOCKER_EXIT_CODES[137].includes('OOM'));
+  assert.ok(HTTP_STATUS_HINTS[502].includes('反向代理'));
 });

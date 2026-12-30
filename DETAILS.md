@@ -136,3 +136,7 @@
   - 堡垒机 WebSSH 每次执行命令自动持久化写入 **`bastion_recordings`** 录像表。
   - 调度器新增 **回收站 30 天自动彻底清理** 任务。
   - 新增零依赖 **`npm test`**（`tests/smoke.test.mjs`，使用内置 `node:test` + `node:assert`）。
+- **离线规则引擎升级至 `aura-rule-engine-v3`**（`src/services/aiAgent.mjs`）：
+  - 接入 **Google SRE 四大黄金信号**（含 `p50/p95/p99` 尾延迟分位计算与健康状态表格）。
+  - 融合 **USE 方法** 资源饱和度诊断、**Docker 常见退出码知识库**（`0/1/2/125/126/127/137/143`）、**HTTP 状态码异常分类指南**（`400/401/403/404/429/500/502/503/504`）与扫描器路径特征识别（`.env`/`.git`/`wp-admin`/`phpmyadmin` 等）。
+  - 新增 `Cron 定时任务` 与 `SSL 证书到期` 离线巡检意图。
