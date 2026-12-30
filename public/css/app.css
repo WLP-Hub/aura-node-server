@@ -1306,3 +1306,71 @@ table td .badge {
 .admin-side-nav {
   scrollbar-width: thin;
 }
+
+/* 全局修复复选框/单选框：强制紧贴文字前面显示 */
+input[type="checkbox"],
+input[type="radio"] {
+  width: auto !important;
+  min-width: 0 !important;
+  margin: 0 !important;
+  flex-shrink: 0 !important;
+  vertical-align: middle;
+}
+label:has(> input[type="checkbox"]),
+label:has(> input[type="radio"]) {
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 7px !important;
+  cursor: pointer;
+  line-height: 1.4;
+}
+
+/* SRE 工具箱二级可折叠菜单样式 */
+.tool-group-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  border: 0;
+  background: transparent;
+  color: var(--fg);
+  font-size: 13px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.14s, color 0.14s;
+}
+.tool-group-btn:hover {
+  background: var(--accent-weak);
+  color: var(--accent);
+}
+.tool-group.has-active > .tool-group-btn {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent-weak) 70%, transparent);
+}
+.tool-group-chevron {
+  font-size: 11px;
+  opacity: 0.6;
+  transition: transform 0.18s ease;
+}
+.tool-group.is-open > .tool-group-btn .tool-group-chevron {
+  transform: rotate(90deg);
+  opacity: 1;
+}
+.tool-group-items {
+  display: none;
+  padding: 2px 0 4px 10px;
+  margin-left: 10px;
+  border-left: 1px solid var(--border);
+  gap: 2px;
+}
+.tool-group.is-open > .tool-group-items {
+  display: grid;
+}
+.tool-group-items .tool-nav-btn {
+  padding: 6px 10px;
+  font-size: 12.5px;
+}

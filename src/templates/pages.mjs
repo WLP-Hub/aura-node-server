@@ -46,7 +46,7 @@ export function renderLayout({ title, description = '', settings = {}, activeNav
   <link rel="alternate" type="application/rss+xml" title="${escapeHtml(siteTitle)}" href="/rss.xml" />
   <meta name="theme-color" content="#0b1020" media="(prefers-color-scheme: dark)" />
   <meta name="theme-color" content="#f4f6fb" media="(prefers-color-scheme: light)" />
-  <link rel="stylesheet" href="/css/app.css?v=20261230l" />
+  <link rel="stylesheet" href="/css/app.css?v=20261230m" />
   <script src="/js/md.js?v=20261230u"></script>
   <style>:root { --brand-indigo: ${escapeHtml(accent)}; }</style>
   <script>
@@ -823,7 +823,7 @@ export function renderToolsPage({ settings }) {
     settings,
     activeNav: '/tools/',
     bodyHtml,
-    extraScript: '<script src="/js/tools.js?v=20261230v27"></script>',
+    extraScript: '<script src="/js/tools.js?v=20261230v32"></script>',
   });
 }
 
@@ -1187,7 +1187,7 @@ export function renderSeriesPrintPage({ settings, series, posts }) {
 <head>
   <meta charset="UTF-8" />
   <title>${escapeHtml(series.name)} · 打印/PDF 合集</title>
-  <link rel="stylesheet" href="/css/app.css?v=20261230l" />
+  <link rel="stylesheet" href="/css/app.css?v=20261230m" />
   <style>
     @media print { .no-print { display: none !important; } body { background: #fff !important; color: #000 !important; } }
     body { padding: 28px; max-width: 900px; margin: 0 auto; background: #fff; color: #111; }

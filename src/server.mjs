@@ -762,6 +762,49 @@ async function handleRequest(req, res) {
       bytesSent = Buffer.byteLength(merged);
       return finishLog();
     }
+    // 公共 AI 需求生成运维脚本接口（在线 LLM 优先 + 内置离线智能模板兜底，受 Token 限额保护）
+    if (method === 'POST' && pathname === '/api/tools/ai-script') {
+      if (!commentLimiter.check(ip).allowed) {
+        bytesSent = sendJson(res, 429, { error: '请求过于频繁，请稍后再试' });
+        return finishLog();
+      }
+      const body = await readJsonBody(req);
+      const reqText = String(body.prompt || '').trim().slice(0, 1200);
+      const lang = String(body.lang || 'bash').toLowerCase();
+      if (!reqText) {
+        bytesSent = sendJson(res, 400, { error: '请输入脚本需求描述' });
+        return finishLog();
+      }
+      if (hasLiveLLM()) {
+        try {
+          const prompt = `你是一位资深 SRE 工程师。请严格根据以下需求生成一个可直接运行的 ${lang} 脚本，带清晰中文注释、错误处理与安全检查；只输出脚本代码本身（不要多余解释或 Markdown 围栏）。\n\n需求：${reqText}`;
+          const r = await callLLM(prompt, '只输出可直接执行的干净脚本代码。', [], 'tool_ai_script');
+          const clean = String(r.content || '').replace(/^```[a-zA-Z0-9_-]*\n/, '').replace(/\n```$/, '');
+          bytesSent = sendJson(res, 200, { ok: true, mode: 'llm', model: r.model, lang, script: clean });
+          return finishLog();
+        } catch (err) {
+          // 超限或异常时自动降级到离线模板
+        }
+      }
+      // 离线智能模板兜底
+      const templates = {
+        bash: `#!/usr/bin/env bash\nset -Eeuo pipefail\n# 需求：${reqText}\n\necho "=== 开始执行任务: $(date '+%F %T') ==="\n# 示例：请根据实际环境替换变量\nAPP_DIR="/opt/app"\nLOG_FILE="/var/log/aura-task.log"\n\nmkdir -p "$(dirname "$LOG_FILE")"\n{\n  echo "[INFO] 目标目录: $APP_DIR"\n  echo "[INFO] 磁盘使用率:"\n  df -h / | tail -n 1\n  echo "[INFO] 内存概览:"\n  free -h | head -n 2\n  echo "[OK] 任务执行完成"\n} | tee -a "$LOG_FILE"\n`,
+        python: `#!/usr/bin/env python3\n# -*- coding: utf-8 -*-\n"""需求：${reqText}"""\nimport os\nimport sys\nimport datetime\n\ndef main():\n    now = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')\n    print(f"[INFO] {now} 开始执行任务")\n    try:\n        print("[INFO] 当前目录:", os.getcwd())\n        # TODO: 在此补充具体业务逻辑\n        print("[OK] 任务完成")\n    except Exception as exc:\n        print(f"[ERROR] 执行失败: {exc}", file=sys.stderr)\n        sys.exit(1)\n\nif __name__ == '__main__':\n    main()\n`,
+        powershell: `<#\n  需求：${reqText}\n#>\n$ErrorActionPreference = 'Stop'\nWrite-Host "=== 开始执行: $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') ===" -ForegroundColor Cyan\nGet-PSDrive -PSProvider FileSystem | Select-Object Name, @{N='FreeGB';E={[math]::Round($_.Free/1GB,2)}}\nWrite-Host "[OK] 任务执行完成" -ForegroundColor Green\n`,
+        dockerfile: `# 需求：${reqText}\nFROM node:22-alpine\nWORKDIR /app\nCOPY package*.json ./\nRUN npm ci --omit=dev\nCOPY . .\nEXPOSE 3000\nCMD ["node", "src/server.mjs"]\n`,
+        ansible: `# 需求：${reqText}\n- name: 自动化运维任务\n  hosts: all\n  become: true\n  tasks:\n    - name: 确保常用工具已安装\n      package:\n        name:\n          - curl\n          - vim\n          - jq\n        state: present\n    - name: 检查磁盘使用率\n      command: df -h /\n      register: disk_out\n    - debug:\n        var: disk_out.stdout_lines\n`,
+        nginx: `# 需求：${reqText}\nserver {\n  listen 80;\n  server_name example.com;\n  client_max_body_size 15m;\n  location / {\n    proxy_pass http://127.0.0.1:3000;\n    proxy_http_version 1.1;\n    proxy_set_header Host $host;\n    proxy_set_header X-Real-IP $remote_addr;\n    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n  }\n}\n`,
+      };
+      bytesSent = sendJson(res, 200, {
+        ok: true,
+        mode: 'offline',
+        lang,
+        script: templates[lang] || templates.bash,
+        notice: '当前未配置外部 AI Key（或已达每日限额），已返回离线标准模板；在后台配置 AI 后即可按需求定制生成。',
+      });
+      return finishLog();
+    }
+
     const quizMatch = pathname.match(/^\/api\/posts\/([^/]+)\/quiz$/);
     if (method === 'POST' && quizMatch) {
       const slug = decodeURIComponent(quizMatch[1]);

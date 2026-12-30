@@ -52,12 +52,17 @@
   }
 
   const TOOLS = [
+    { id: 'ai-script', cat: '🤖 AI 智能生成', label: 'AI 需求生成脚本' },
     { id: 'deploy-config', cat: '脚本与编排', label: '全站部署配置生成' },
     { id: 'linux-init', cat: '脚本与编排', label: 'Linux 初始化脚本' },
     { id: 'systemd', cat: '脚本与编排', label: 'systemd 服务' },
     { id: 'docker-gen', cat: '脚本与编排', label: 'Docker / Compose' },
     { id: 'k8s-gen', cat: '脚本与编排', label: 'Kubernetes YAML' },
     { id: 'k8s-cmd', cat: '脚本与编排', label: 'kubectl 排障命令' },
+    { id: 'helm-values', cat: '脚本与编排', label: 'Helm Values 模板' },
+    { id: 'ansible-gen', cat: '脚本与编排', label: 'Ansible Playbook' },
+    { id: 'gh-actions', cat: '脚本与编排', label: 'GitHub Actions CI' },
+    { id: 'terraform-gen', cat: '脚本与编排', label: 'Terraform 模板' },
     { id: 'dockerfile-gen', cat: '脚本与编排', label: 'Dockerfile 生成' },
     { id: 'firewall-gen', cat: '脚本与编排', label: '防火墙规则生成' },
     { id: 'ssl-gen', cat: '脚本与编排', label: 'SSL / Certbot 续期' },
@@ -103,7 +108,7 @@
     { cat: '安全', desc: '查看最近 SSH 登录失败 IP Top 10', cmd: 'grep "Failed password" /var/log/auth.log | awk \'{print $(NF-3)}\' | sort | uniq -c | sort -nr | head -n 10' },
   ];
 
-  let activeId = 'linux-init';
+  let activeId = 'ai-script';
 
   function renderNav() {
     const groups = {};
@@ -111,11 +116,19 @@
       if (!groups[t.cat]) groups[t.cat] = [];
       groups[t.cat].push(t);
     }
-    return Object.entries(groups).map(([cat, list]) => `
-      <div class="tool-group">
-        <div class="tool-group-title">${esc(cat)}</div>
-        ${list.map((t) => `<button type="button" class="tool-nav-btn ${t.id === activeId ? 'active' : ''}" data-tool="${t.id}">${esc(t.label)}</button>`).join('')}
-      </div>`).join('');
+    return Object.entries(groups).map(([cat, list]) => {
+      const hasActive = list.some((t) => t.id === activeId);
+      return `
+      <div class="tool-group ${hasActive ? 'is-open has-active' : ''}" data-tgroup="${esc(cat)}">
+        <button type="button" class="tool-group-btn" data-ttoggle="${esc(cat)}">
+          <span>${esc(cat)}</span>
+          <span class="tool-group-chevron">▸</span>
+        </button>
+        <div class="tool-group-items">
+          ${list.map((t) => `<button type="button" class="tool-nav-btn ${t.id === activeId ? 'active' : ''}" data-tool="${t.id}">${esc(t.label)}</button>`).join('')}
+        </div>
+      </div>`;
+    }).join('');
   }
 
   function renderShell() {
@@ -124,10 +137,32 @@
         <aside class="card tools-sidebar">${renderNav()}</aside>
         <section class="card tools-panel" id="tool-panel"></section>
       </div>`;
+    root.querySelectorAll('[data-ttoggle]').forEach((gbtn) => {
+      gbtn.onclick = () => {
+        const cat = gbtn.dataset.ttoggle;
+        const wrap = root.querySelector(`[data-tgroup="${cat}"]`);
+        if (!wrap) return;
+        const items = TOOLS.filter((t) => t.cat === cat);
+        if (items.length === 1) {
+          activeId = items[0].id;
+          root.querySelectorAll('[data-tool]').forEach((x) => x.classList.toggle('active', x.dataset.tool === activeId));
+          root.querySelectorAll('[data-tgroup]').forEach((gw) => gw.classList.toggle('has-active', gw.dataset.tgroup === cat));
+          renderTool(activeId);
+          return;
+        }
+        wrap.classList.toggle('is-open');
+      };
+    });
     root.querySelectorAll('[data-tool]').forEach((b) => {
       b.onclick = () => {
         activeId = b.dataset.tool;
+        const activeTool = TOOLS.find((t) => t.id === activeId);
         root.querySelectorAll('[data-tool]').forEach((x) => x.classList.toggle('active', x.dataset.tool === activeId));
+        root.querySelectorAll('[data-tgroup]').forEach((gw) => {
+          const match = activeTool && gw.dataset.tgroup === activeTool.cat;
+          gw.classList.toggle('has-active', Boolean(match));
+          if (match) gw.classList.add('is-open');
+        });
         renderTool(activeId);
       };
     });
@@ -954,6 +989,119 @@ Host ${a}
       };
       ['fw-ports', 'fw-ip', 'fw-tool'].forEach((k) => document.getElementById(k).addEventListener('input', gen));
       document.getElementById('fw-copy').onclick = () => window.auraCopy(document.getElementById('fw-out').textContent, '已复制防火墙命令 ✓');
+      gen();
+    } else if (id === 'ai-script') {
+      el.innerHTML = `
+        <h2 style="margin:0 0 6px;">🤖 AI 需求生成运维脚本</h2>
+        <p class="muted small" style="margin:0 0 10px;">输入自然语言需求，自动生成带中文注释与错误处理的脚本（优先调用后台配置的 AI 大模型，未配置或超限时自动降级到离线标准模板）。</p>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+          ${['每天凌晨3点备份MySQL并保留7天','监控Nginx进程异常自动重启并写日志','批量检查多台服务器磁盘大于85%告警','用Python并发检测一批URL状态码与耗时'].map((s) => `<button type="button" class="btn small" data-aip="${s}">${s}</button>`).join('')}
+        </div>
+        <textarea id="ais-prompt" rows="4" placeholder="例如：写一个 Bash 脚本，每天检查 /data 目录磁盘使用率，超过 80% 自动清理 14 天前的 .log 文件并打印释放空间…" style="margin-bottom:8px;"></textarea>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px;">
+          <select id="ais-lang" style="width:auto;">
+            <option value="bash">Bash / Shell</option>
+            <option value="python">Python 3</option>
+            <option value="powershell">PowerShell</option>
+            <option value="ansible">Ansible Playbook</option>
+            <option value="dockerfile">Dockerfile</option>
+            <option value="nginx">Nginx 配置</option>
+          </select>
+          <button type="button" class="btn btn-primary small" id="ais-gen">✨ 生成脚本</button>
+          <span id="ais-mode" class="muted small"></span>
+        </div>
+        <div class="code-viewer"><div class="code-viewer-head"><span id="ais-label">generated-script.sh</span><button type="button" class="btn small" id="ais-copy">复制脚本</button></div><pre id="ais-out" class="mono">点击「生成脚本」开始…</pre></div>`;
+      el.querySelectorAll('[data-aip]').forEach((b) => { b.onclick = () => { document.getElementById('ais-prompt').value = b.dataset.aip; }; });
+      document.getElementById('ais-copy').onclick = () => window.auraCopy(document.getElementById('ais-out').textContent, '已复制脚本 ✓');
+      document.getElementById('ais-gen').onclick = async () => {
+        const prompt = document.getElementById('ais-prompt').value.trim();
+        const lang = document.getElementById('ais-lang').value;
+        const btn = document.getElementById('ais-gen');
+        const modeEl = document.getElementById('ais-mode');
+        if (!prompt) { window.auraToast && window.auraToast('请先输入脚本需求', 'err'); return; }
+        btn.disabled = true; btn.textContent = '生成中…';
+        try {
+          const r = await fetch('/api/tools/ai-script', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ prompt, lang }),
+          });
+          const d = await r.json();
+          if (!r.ok) throw new Error(d.error || '生成失败');
+          const ext = { bash: 'sh', python: 'py', powershell: 'ps1', ansible: 'yml', dockerfile: 'Dockerfile', nginx: 'conf' }[lang] || 'txt';
+          document.getElementById('ais-label').textContent = ext === 'Dockerfile' ? 'Dockerfile' : `script.${ext}`;
+          document.getElementById('ais-out').textContent = d.script || '';
+          modeEl.textContent = d.mode === 'llm' ? `🟢 由在线模型 ${d.model || ''} 定制生成` : `⚡ 离线模板兜底（${d.notice || ''}）`;
+        } catch (err) {
+          document.getElementById('ais-out').textContent = `生成失败：${err.message}`;
+        } finally {
+          btn.disabled = false; btn.textContent = '✨ 生成脚本';
+        }
+      };
+    } else if (id === 'ansible-gen') {
+      el.innerHTML = `<h2 style="margin:0 0 6px;">🧩 Ansible Playbook 生成器</h2>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+          <input id="an-hosts" value="webservers" placeholder="hosts 组名" style="width:160px;" />
+          <input id="an-pkgs" value="curl,vim,htop,jq,nginx" placeholder="安装软件包（逗号分隔）" style="flex:1;min-width:200px;" />
+        </div>
+        <div class="code-viewer"><div class="code-viewer-head"><span>site.yml</span><button type="button" class="btn small" id="an-copy">复制 YAML</button></div><pre id="an-out" class="mono"></pre></div>`;
+      const gen = () => {
+        const h = document.getElementById('an-hosts').value.trim() || 'all';
+        const pkgs = document.getElementById('an-pkgs').value.split(',').map((s) => s.trim()).filter(Boolean);
+        document.getElementById('an-out').textContent = `- name: 批量初始化环境\n  hosts: ${h}\n  become: true\n  tasks:\n    - name: 安装基础软件包\n      package:\n        name:\n${pkgs.map((p) => `          - ${p}`).join('\n')}\n        state: present\n    - name: 检查系统负载\n      command: uptime\n      register: up\n    - debug:\n        var: up.stdout\n`;
+      };
+      ['an-hosts', 'an-pkgs'].forEach((k) => document.getElementById(k).addEventListener('input', gen));
+      document.getElementById('an-copy').onclick = () => window.auraCopy(document.getElementById('an-out').textContent, '已复制 Playbook ✓');
+      gen();
+    } else if (id === 'gh-actions') {
+      el.innerHTML = `<h2 style="margin:0 0 6px;">🔁 GitHub Actions CI/CD 模板生成</h2>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+          <select id="ga-type" style="width:auto;"><option value="node">Node.js 检查与构建</option><option value="docker">构建并推送 Docker 镜像</option><option value="python">Python pytest 测试</option></select>
+          <input id="ga-branch" value="main" placeholder="触发分支" style="width:120px;" />
+        </div>
+        <div class="code-viewer"><div class="code-viewer-head"><span>.github/workflows/ci.yml</span><button type="button" class="btn small" id="ga-copy">复制 YAML</button></div><pre id="ga-out" class="mono"></pre></div>`;
+      const gen = () => {
+        const t = document.getElementById('ga-type').value;
+        const br = document.getElementById('ga-branch').value.trim() || 'main';
+        const map = {
+          node: `name: CI\non:\n  push:\n    branches: [${br}]\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - uses: actions/setup-node@v4\n        with:\n          node-version: 22\n      - run: npm ci\n      - run: npm run check\n`,
+          docker: `name: Docker Build\non:\n  push:\n    branches: [${br}]\njobs:\n  docker:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - uses: docker/setup-buildx-action@v3\n      - run: docker build -t myapp:latest .\n`,
+          python: `name: Python CI\non:\n  push:\n    branches: [${br}]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - uses: actions/setup-python@v5\n        with:\n          python-version: '3.12'\n      - run: pip install -r requirements.txt\n      - run: pytest\n`,
+        };
+        document.getElementById('ga-out').textContent = map[t];
+      };
+      ['ga-type', 'ga-branch'].forEach((k) => document.getElementById(k).addEventListener('input', gen));
+      document.getElementById('ga-copy').onclick = () => window.auraCopy(document.getElementById('ga-out').textContent, '已复制 Actions 模板 ✓');
+      gen();
+    } else if (id === 'terraform-gen') {
+      el.innerHTML = `<h2 style="margin:0 0 6px;">🏗️ Terraform 基础模板（Docker / AWS EC2）</h2>
+        <select id="tf-type" style="width:auto;margin-bottom:8px;"><option value="docker">Docker 容器资源</option><option value="aws">AWS EC2 实例</option></select>
+        <div class="code-viewer"><div class="code-viewer-head"><span>main.tf</span><button type="button" class="btn small" id="tf-copy">复制 HCL</button></div><pre id="tf-out" class="mono"></pre></div>`;
+      const gen = () => {
+        const t = document.getElementById('tf-type').value;
+        document.getElementById('tf-out').textContent = t === 'docker'
+          ? `terraform {\n  required_providers {\n    docker = { source = "kreuzwerker/docker", version = "~> 3.0" }\n  }\n}\nprovider "docker" {}\nresource "docker_image" "nginx" { name = "nginx:alpine" }\nresource "docker_container" "web" {\n  name  = "aura-web"\n  image = docker_image.nginx.image_id\n  ports { internal = 80; external = 8080 }\n}\n`
+          : `provider "aws" { region = "ap-southeast-1" }\nresource "aws_instance" "app" {\n  ami           = "ami-0123456789abcdef0"\n  instance_type = "t3.small"\n  tags = { Name = "aura-node" }\n}\n`;
+      };
+      document.getElementById('tf-type').addEventListener('change', gen);
+      document.getElementById('tf-copy').onclick = () => window.auraCopy(document.getElementById('tf-out').textContent, '已复制 Terraform 模板 ✓');
+      gen();
+    } else if (id === 'helm-values') {
+      el.innerHTML = `<h2 style="margin:0 0 6px;">⛵ Helm values.yaml 常用模板</h2>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+          <input id="hv-img" value="nginx:alpine" placeholder="镜像" style="flex:1;" />
+          <input id="hv-rep" type="number" value="2" style="width:90px;" />
+          <input id="hv-host" value="app.example.com" placeholder="Ingress 域名" style="flex:1;" />
+        </div>
+        <div class="code-viewer"><div class="code-viewer-head"><span>values.yaml</span><button type="button" class="btn small" id="hv-copy">复制 YAML</button></div><pre id="hv-out" class="mono"></pre></div>`;
+      const gen = () => {
+        const [img, tag] = (document.getElementById('hv-img').value.trim() || 'nginx:alpine').split(':');
+        const rep = document.getElementById('hv-rep').value || '2';
+        const host = document.getElementById('hv-host').value.trim() || 'app.example.com';
+        document.getElementById('hv-out').textContent = `replicaCount: ${rep}\nimage:\n  repository: ${img}\n  tag: "${tag || 'latest'}"\n  pullPolicy: IfNotPresent\nservice:\n  type: ClusterIP\n  port: 80\ningress:\n  enabled: true\n  hosts:\n    - host: ${host}\n      paths:\n        - path: /\n          pathType: Prefix\nresources:\n  requests:\n    cpu: 100m\n    memory: 128Mi\n  limits:\n    cpu: 500m\n    memory: 512Mi\n`;
+      };
+      ['hv-img', 'hv-rep', 'hv-host'].forEach((k) => document.getElementById(k).addEventListener('input', gen));
+      document.getElementById('hv-copy').onclick = () => window.auraCopy(document.getElementById('hv-out').textContent, '已复制 values.yaml ✓');
       gen();
     }
   }
