@@ -1739,15 +1739,16 @@
             <input type="checkbox" id="ai-policy-heal" ${toolsInfo.autoHeal ? 'checked' : ''} /> 低风险自愈剧本
           </label>
           <label style="display:flex;align-items:center;gap:5px;">
-            <span>每日 Token 上限：</span>
+            <span>每日上限：</span>
             <input id="ai-policy-limit" type="number" min="0" step="1000" value="${tokLimit}" style="width:110px;padding:4px 8px;" title="0 表示不限制" />
+            <span class="muted small">tokens/天</span>
           </label>
           <button class="btn small btn-primary" type="button" id="ai-policy-save">保存策略</button>
         </div>
         <div style="padding:10px 12px;border-radius:10px;background:rgba(15,23,42,.03);border:1px solid var(--border);margin-bottom:12px;font-size:12.5px;">
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:6px;">
-            <strong>📊 今日 Token 用量（${esc(usage.date || '')}）：<span class="mono">${tokUsed.toLocaleString()}</span> / ${tokLimit > 0 ? tokLimit.toLocaleString() : '不限'} ${usage.exceeded ? '<span class="badge small" style="background:rgba(239,68,68,.18);color:#ef4444;">已达上限·已降级离线</span>' : ''}</strong>
-            <span class="muted small">调用 ${usage.calls || 0} 次 · Prompt ${Number(usage.promptTokens || 0).toLocaleString()} · Completion ${Number(usage.completionTokens || 0).toLocaleString()}</span>
+            <strong>📊 今日 Token 用量（${esc(usage.date || '')}）：<span class="mono">${tokUsed.toLocaleString()}</span> / ${tokLimit > 0 ? `${tokLimit.toLocaleString()} tokens` : '不限'} ${usage.exceeded ? '<span class="badge small" style="background:rgba(239,68,68,.18);color:#ef4444;">已达上限·已降级离线</span>' : ''}</strong>
+            <span class="muted small">调用 ${usage.calls || 0} 次 · Prompt ${Number(usage.promptTokens || 0).toLocaleString()} tokens · Completion ${Number(usage.completionTokens || 0).toLocaleString()} tokens</span>
           </div>
           <div style="height:8px;border-radius:999px;background:rgba(148,163,184,.2);overflow:hidden;">
             <div style="height:100%;width:${tokLimit > 0 ? tokPct : 12}%;background:${tokBarColor};border-radius:999px;transition:width .25s;"></div>
@@ -1756,10 +1757,10 @@
             <details style="margin-top:8px;">
               <summary class="muted small" style="cursor:pointer;">查看近 7 天趋势与最近 ${(usage.recent || []).length} 条调用明细</summary>
               <div style="margin-top:6px;display:flex;gap:8px;flex-wrap:wrap;">
-                ${usage.daily.map((d) => `<span class="badge small mono">${esc(d.date.slice(5))}: ${Number(d.totalTokens || 0).toLocaleString()} (${d.calls}次)</span>`).join('')}
+                ${usage.daily.map((d) => `<span class="badge small mono">${esc(d.date.slice(5))}: ${Number(d.totalTokens || 0).toLocaleString()} tokens（${d.calls} 次）</span>`).join('')}
               </div>
               <div style="max-height:160px;overflow-y:auto;margin-top:6px;font-size:12px;">
-                ${(usage.recent || []).map((x) => `<div style="display:flex;justify-content:space-between;padding:3px 0;border-bottom:1px solid rgba(148,163,184,.12);"><span><code>${esc(x.model || x.provider)}</code> · ${esc(x.feature)}</span><span class="mono">${Number(x.total_tokens || 0).toLocaleString()} tok · ${x.latency_ms || 0}ms</span></div>`).join('')}
+                ${(usage.recent || []).map((x) => `<div style="display:flex;justify-content:space-between;padding:3px 0;border-bottom:1px solid rgba(148,163,184,.12);"><span><code>${esc(x.model || x.provider)}</code> · ${esc(x.feature)}</span><span class="mono">${Number(x.total_tokens || 0).toLocaleString()} tokens · ${x.latency_ms || 0} ms</span></div>`).join('')}
               </div>
             </details>` : ''}
         </div>
