@@ -27,7 +27,7 @@ services:
       - prometheus
 
   cadvisor:
-    image: docker.m.daocloud.io/gcr.io/cadvisor/cadvisor:v0.49.1
+    image: zcube/cadvisor:latest
     container_name: aura-cadvisor
     restart: unless-stopped
     ports:
