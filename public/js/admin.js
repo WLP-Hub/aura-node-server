@@ -1192,9 +1192,28 @@
     state.categories = categories;
     state.series = series;
 
+    const filterState = state.postFilter || (state.postFilter = { q: '', status: 'all', cat: '', ser: '' });
+    const selectedIds = new Set();
+
+    const cntAll = posts.length;
+    const cntPub = posts.filter((p) => p.status === 'published').length;
+    const cntDraft = posts.filter((p) => p.status === 'draft').length;
+    const cntArch = posts.filter((p) => p.status === 'archived').length;
+    const cntPin = posts.filter((p) => p.is_pinned).length;
+
+    const statusLabel = (s) => s === 'published' ? '已发布' : s === 'draft' ? '草稿' : s === 'archived' ? '归档' : s;
+    const statusBadgeStyle = (s) => s === 'published'
+      ? 'background:rgba(16,185,129,.15);color:#10b981;'
+      : s === 'draft'
+        ? 'background:rgba(245,158,11,.15);color:#d97706;'
+        : 'background:rgba(148,163,184,.18);color:var(--muted);';
+
     el.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px;">
-        <h3 style="margin:0;">文章管理（共 ${posts.length} 篇）</h3>
+        <div>
+          <h3 style="margin:0;">✍️ 内容创作 · 文章管理</h3>
+          <div class="muted small" style="margin-top:2px;">支持多维筛选、批量发布/分类/专栏调整、置顶切换、版本回滚与多级文件夹导入</div>
+        </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
           <button class="btn btn-primary small" id="btn-new-post">+ 新建文章</button>
           <button class="btn small" id="btn-folder-import">📁 导入文件夹</button>
@@ -1204,33 +1223,242 @@
           <a class="btn small" href="/api/admin/posts/export-all">全站导出 JSON</a>
         </div>
       </div>
-      <div id="post-editor-wrap" style="margin-bottom:16px;"></div>
+
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px;margin-bottom:12px;">
+        <button type="button" class="card pf-stat" data-pf-status="all" style="padding:10px 12px;text-align:left;cursor:pointer;border-color:${filterState.status === 'all' ? 'var(--accent)' : 'var(--border)'};"><div class="muted small">全部文章</div><strong class="mono" style="font-size:18px;">${cntAll}</strong></button>
+        <button type="button" class="card pf-stat" data-pf-status="published" style="padding:10px 12px;text-align:left;cursor:pointer;border-color:${filterState.status === 'published' ? 'var(--accent)' : 'var(--border)'};"><div class="muted small">已发布</div><strong class="mono" style="font-size:18px;color:#10b981;">${cntPub}</strong></button>
+        <button type="button" class="card pf-stat" data-pf-status="draft" style="padding:10px 12px;text-align:left;cursor:pointer;border-color:${filterState.status === 'draft' ? 'var(--accent)' : 'var(--border)'};"><div class="muted small">草稿箱</div><strong class="mono" style="font-size:18px;color:#d97706;">${cntDraft}</strong></button>
+        <button type="button" class="card pf-stat" data-pf-status="archived" style="padding:10px 12px;text-align:left;cursor:pointer;border-color:${filterState.status === 'archived' ? 'var(--accent)' : 'var(--border)'};"><div class="muted small">已归档</div><strong class="mono" style="font-size:18px;">${cntArch}</strong></button>
+        <button type="button" class="card pf-stat" data-pf-status="pinned" style="padding:10px 12px;text-align:left;cursor:pointer;border-color:${filterState.status === 'pinned' ? 'var(--accent)' : 'var(--border)'};"><div class="muted small">📌 置顶</div><strong class="mono" style="font-size:18px;">${cntPin}</strong></button>
+      </div>
+
+      <div id="post-editor-wrap" style="margin-bottom:14px;"></div>
+
+      <div class="card" style="padding:12px;margin-bottom:10px;">
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <input id="pf-q" placeholder="搜索标题、Slug 或分类…" value="${esc(filterState.q)}" style="min-width:200px;flex:1;" />
+          <select id="pf-status" style="width:auto;min-width:110px;">
+            <option value="all" ${filterState.status === 'all' ? 'selected' : ''}>全部状态</option>
+            <option value="published" ${filterState.status === 'published' ? 'selected' : ''}>已发布</option>
+            <option value="draft" ${filterState.status === 'draft' ? 'selected' : ''}>草稿</option>
+            <option value="archived" ${filterState.status === 'archived' ? 'selected' : ''}>归档</option>
+            <option value="pinned" ${filterState.status === 'pinned' ? 'selected' : ''}>仅置顶</option>
+          </select>
+          <select id="pf-cat" style="width:auto;min-width:120px;">
+            <option value="">全部分类</option>
+            ${categories.map((c) => `<option value="${c.id}" ${String(filterState.cat) === String(c.id) ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}
+          </select>
+          <select id="pf-ser" style="width:auto;min-width:120px;">
+            <option value="">全部专栏</option>
+            ${series.map((s) => `<option value="${s.id}" ${String(filterState.ser) === String(s.id) ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}
+          </select>
+          <button type="button" class="btn small" id="pf-reset">重置筛选</button>
+        </div>
+        <div id="pf-bulk-bar" hidden style="margin-top:10px;padding-top:10px;border-top:1px dashed var(--border);display:flex;gap:8px;flex-wrap:wrap;align-items:center;font-size:12.5px;">
+          <strong>已选 <span id="pf-sel-count">0</span> 篇</strong>
+          <button type="button" class="btn small" data-bulk="publish">批量发布</button>
+          <button type="button" class="btn small" data-bulk="draft">转草稿</button>
+          <button type="button" class="btn small" data-bulk="archive">归档</button>
+          <button type="button" class="btn small" data-bulk="pin">置顶</button>
+          <button type="button" class="btn small" data-bulk="unpin">取消置顶</button>
+          <select id="pf-bulk-cat" style="width:auto;padding:3px 6px;">
+            <option value="">移至分类…</option>
+            ${categories.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}
+          </select>
+          <select id="pf-bulk-ser" style="width:auto;padding:3px 6px;">
+            <option value="">移至专栏…</option>
+            ${series.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join('')}
+          </select>
+          <button type="button" class="btn small" data-bulk="delete" style="color:#ef4444;">批量删除</button>
+        </div>
+      </div>
+
       <div style="overflow-x:auto;">
         <table style="width:100%;border-collapse:collapse;font-size:13px;">
-          <thead><tr style="text-align:left;border-bottom:1px solid rgba(148,163,184,.25);"><th>标题</th><th>分类</th><th>状态</th><th>阅读/点赞</th><th>操作</th></tr></thead>
-          <tbody>
-            ${posts.map((p) => `
-              <tr style="border-bottom:1px solid rgba(148,163,184,.12);">
-                <td style="padding:8px 4px;">
-                  ${p.is_pinned ? '📌 ' : ''}${p.is_locked ? '🔒 ' : ''}
-                  <a href="/blog/${encodeURIComponent(p.slug)}/" target="_blank">${esc(p.title)}</a>
-                  <div class="muted" style="font-size:11px;">/${esc(p.slug)}</div>
-                </td>
-                <td>${esc(p.category_name || '-')}</td>
-                <td>${esc(p.status)}</td>
-                <td>${p.views} / ${p.likes}</td>
-                <td style="white-space:nowrap;">
-                  <button class="btn small" data-edit="${p.id}">编辑</button>
-                  <button class="btn small" data-revs="${p.id}">历史</button>
-                  <a class="btn small" href="/api/admin/posts/${p.id}/export">导出</a>
-                  <button class="btn small" data-del="${p.id}" style="color:#ef4444;">删除</button>
-                </td>
-              </tr>`).join('') || '<tr><td colspan="5" class="muted" style="padding:12px;">暂无文章，点击右上角新建</td></tr>'}
-          </tbody>
+          <thead>
+            <tr style="text-align:left;border-bottom:1px solid rgba(148,163,184,.25);">
+              <th style="width:32px;"><input type="checkbox" id="pf-check-all" title="全选当前筛选结果" /></th>
+              <th>标题</th>
+              <th>分类 / 专栏</th>
+              <th>状态</th>
+              <th>阅读 / 点赞</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody id="pf-tbody"></tbody>
         </table>
-      </div>`;
+      </div>
+      <div id="pf-count-tip" class="muted small" style="margin-top:8px;"></div>`;
+
+    const syncBulkBar = () => {
+      const bar = document.getElementById('pf-bulk-bar');
+      const cnt = document.getElementById('pf-sel-count');
+      if (cnt) cnt.textContent = String(selectedIds.size);
+      if (bar) bar.hidden = selectedIds.size === 0;
+    };
+
+    const getFiltered = () => {
+      const q = (filterState.q || '').trim().toLowerCase();
+      return posts.filter((p) => {
+        if (filterState.status === 'pinned' && !p.is_pinned) return false;
+        if (['published', 'draft', 'archived'].includes(filterState.status) && p.status !== filterState.status) return false;
+        if (filterState.cat && String(p.category_id || '') !== String(filterState.cat)) return false;
+        if (filterState.ser && String(p.series_id || '') !== String(filterState.ser)) return false;
+        if (q) {
+          const hay = `${p.title} ${p.slug} ${p.category_name || ''} ${p.series_name || ''}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+    };
+
+    const renderRows = () => {
+      const list = getFiltered();
+      const tbody = document.getElementById('pf-tbody');
+      const tip = document.getElementById('pf-count-tip');
+      tbody.innerHTML = list.map((p) => `
+        <tr style="border-bottom:1px solid rgba(148,163,184,.12);">
+          <td><input type="checkbox" class="pf-row-cb" data-id="${p.id}" ${selectedIds.has(p.id) ? 'checked' : ''} /></td>
+          <td style="padding:8px 4px;">
+            ${p.is_pinned ? '📌 ' : ''}${p.is_locked ? '🔒 ' : ''}
+            <a href="/blog/${encodeURIComponent(p.slug)}/" target="_blank"><strong>${esc(p.title)}</strong></a>
+            <div class="muted" style="font-size:11px;">/${esc(p.slug)}</div>
+          </td>
+          <td class="small">
+            <div>${esc(p.category_name || '-')}</div>
+            ${p.series_name ? `<div class="muted" style="font-size:11px;">📚 ${esc(p.series_name)}${p.series_order ? ` #${p.series_order}` : ''}</div>` : ''}
+          </td>
+          <td><span class="badge small" style="${statusBadgeStyle(p.status)}">${statusLabel(p.status)}</span></td>
+          <td class="mono small">${p.views} / ${p.likes}</td>
+          <td style="white-space:nowrap;">
+            <button class="btn small" data-toggle-pub="${p.id}" data-cur="${p.status}">${p.status === 'published' ? '转草稿' : '发布'}</button>
+            <button class="btn small" data-toggle-pin="${p.id}" data-cur="${p.is_pinned ? 1 : 0}" title="置顶切换">${p.is_pinned ? '取消置顶' : '置顶'}</button>
+            <button class="btn small" data-edit="${p.id}">编辑</button>
+            <button class="btn small" data-revs="${p.id}">历史</button>
+            <a class="btn small" href="/api/admin/posts/${p.id}/export">导出</a>
+            <button class="btn small" data-del="${p.id}" style="color:#ef4444;">删除</button>
+          </td>
+        </tr>`).join('') || '<tr><td colspan="6" class="muted" style="padding:18px;text-align:center;">没有匹配的文章</td></tr>';
+      if (tip) tip.textContent = `当前显示 ${list.length} / 共 ${posts.length} 篇`;
+
+      tbody.querySelectorAll('.pf-row-cb').forEach((cb) => {
+        cb.onchange = () => {
+          const id = Number(cb.dataset.id);
+          if (cb.checked) selectedIds.add(id);
+          else selectedIds.delete(id);
+          syncBulkBar();
+        };
+      });
+      tbody.querySelectorAll('[data-toggle-pub]').forEach((b) => {
+        b.onclick = async () => {
+          const next = b.dataset.cur === 'published' ? 'draft' : 'publish';
+          await api('/api/admin/posts/bulk', { method: 'POST', body: JSON.stringify({ ids: [Number(b.dataset.togglePub)], action: next }) });
+          toast(next === 'publish' ? '已发布 ✓' : '已转为草稿', 'ok');
+          renderPosts(el);
+        };
+      });
+      tbody.querySelectorAll('[data-toggle-pin]').forEach((b) => {
+        b.onclick = async () => {
+          const next = b.dataset.cur === '1' ? 'unpin' : 'pin';
+          await api('/api/admin/posts/bulk', { method: 'POST', body: JSON.stringify({ ids: [Number(b.dataset.togglePin)], action: next }) });
+          toast(next === 'pin' ? '已置顶 ✓' : '已取消置顶', 'ok');
+          renderPosts(el);
+        };
+      });
+      tbody.querySelectorAll('[data-edit]').forEach((b) => {
+        b.onclick = async () => {
+          const res = await api(`/api/admin/posts/${b.dataset.edit}`);
+          openPostEditor(res.post);
+          document.getElementById('post-editor-wrap')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        };
+      });
+      tbody.querySelectorAll('[data-revs]').forEach((b) => {
+        b.onclick = async () => {
+          const postId = b.dataset.revs;
+          const { revisions } = await api(`/api/admin/posts/${postId}/revisions`);
+          const wrap = document.getElementById('post-editor-wrap');
+          wrap.innerHTML = `
+            <div class="card" style="padding:14px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+                <h4 style="margin:0;">文章 #${postId} 版本历史（共 ${revisions.length} 条）</h4>
+                <button class="btn small" id="rev-close">关闭</button>
+              </div>
+              <div class="fixed-scroll-md">
+              ${revisions.map((r) => `
+                <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid rgba(148,163,184,.15);gap:10px;flex-wrap:wrap;">
+                  <div class="small"><strong>${esc(r.title)}</strong> · <span class="muted">${esc(String(r.created_at).slice(0, 19).replace('T', ' '))} · ${esc(r.editor)} · ${r.content_md.length} 字</span></div>
+                  <button class="btn small" data-restore-rev="${r.id}">一键回滚</button>
+                </div>`).join('') || '<p class="muted small">暂无历史版本</p>'}
+              </div>
+            </div>`;
+          document.getElementById('rev-close').onclick = () => { wrap.innerHTML = ''; };
+          wrap.querySelectorAll('[data-restore-rev]').forEach((rb) => {
+            rb.onclick = async () => {
+              if (!confirm('确认回滚到该历史版本？系统会自动保留一条新历史记录。')) return;
+              await api(`/api/admin/posts/${postId}/revisions/${rb.dataset.restoreRev}/restore`, { method: 'POST' });
+              toast('已成功回滚版本', 'ok');
+              renderPosts(el);
+            };
+          });
+        };
+      });
+      tbody.querySelectorAll('[data-del]').forEach((b) => {
+        b.onclick = async () => {
+          if (!confirm('确认删除这篇文章？此操作不可恢复。')) return;
+          await api(`/api/admin/posts/${b.dataset.del}`, { method: 'DELETE' });
+          toast('已删除', 'ok');
+          renderPosts(el);
+        };
+      });
+      syncBulkBar();
+    };
+    renderRows();
+
+    // 绑定筛选与状态卡片
+    document.getElementById('pf-q').oninput = (e) => { filterState.q = e.target.value; renderRows(); };
+    document.getElementById('pf-status').onchange = (e) => { filterState.status = e.target.value; renderPosts(el); };
+    document.getElementById('pf-cat').onchange = (e) => { filterState.cat = e.target.value; renderRows(); };
+    document.getElementById('pf-ser').onchange = (e) => { filterState.ser = e.target.value; renderRows(); };
+    document.getElementById('pf-reset').onclick = () => { state.postFilter = { q: '', status: 'all', cat: '', ser: '' }; renderPosts(el); };
+    el.querySelectorAll('.pf-stat').forEach((btn) => {
+      btn.onclick = () => { filterState.status = btn.dataset.pfStatus; renderPosts(el); };
+    });
+    document.getElementById('pf-check-all').onchange = (e) => {
+      const checked = e.target.checked;
+      getFiltered().forEach((p) => { if (checked) selectedIds.add(p.id); else selectedIds.delete(p.id); });
+      renderRows();
+    };
+    el.querySelectorAll('[data-bulk]').forEach((b) => {
+      b.onclick = async () => {
+        const ids = Array.from(selectedIds);
+        if (!ids.length) return;
+        const action = b.dataset.bulk;
+        if (action === 'delete' && !confirm(`确认批量删除已选的 ${ids.length} 篇文章？此操作不可恢复。`)) return;
+        const r = await api('/api/admin/posts/bulk', {
+          method: 'POST',
+          body: JSON.stringify({ ids, action, confirmed: action === 'delete' }),
+        });
+        toast(`批量操作完成：影响 ${r.affected} 篇文章`, 'ok');
+        renderPosts(el);
+      };
+    });
+    document.getElementById('pf-bulk-cat').onchange = async (e) => {
+      const cid = e.target.value;
+      if (!cid || !selectedIds.size) return;
+      const r = await api('/api/admin/posts/bulk', { method: 'POST', body: JSON.stringify({ ids: Array.from(selectedIds), action: 'set_category', category_id: Number(cid) }) });
+      toast(`已批量移动 ${r.affected} 篇文章至指定分类`, 'ok');
+      renderPosts(el);
+    };
+    document.getElementById('pf-bulk-ser').onchange = async (e) => {
+      const sid = e.target.value;
+      if (!sid || !selectedIds.size) return;
+      const r = await api('/api/admin/posts/bulk', { method: 'POST', body: JSON.stringify({ ids: Array.from(selectedIds), action: 'set_series', series_id: Number(sid) }) });
+      toast(`已批量移动 ${r.affected} 篇文章至指定专栏`, 'ok');
+      renderPosts(el);
+    };
 
     document.getElementById('btn-new-post').onclick = () => openPostEditor(null);
+
     const openImportPreviewModal = (rawFileList, isFolder) => {
       const ignoreDirs = new Set(['.git', 'node_modules', '.obsidian', '.trash', '__macosx', '.vscode']);
       const files = Array.from(rawFileList || []).filter((f) => {
@@ -1280,7 +1508,17 @@
             </label>
           </div>
           <div id="imp-summary" class="muted small" style="margin-bottom:8px;"></div>
-          <div id="imp-list" class="fixed-scroll-md" style="max-height:300px;font-size:12.5px;"></div>
+          <div id="imp-list" class="fixed-scroll-md" style="max-height:260px;font-size:12.5px;"></div>
+          <div id="imp-bar-wrap" hidden style="margin-top:12px;">
+            <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:5px;">
+              <strong id="imp-bar-label">准备中…</strong>
+              <span id="imp-bar-pct" class="mono">0%</span>
+            </div>
+            <div style="height:10px;border-radius:999px;background:rgba(148,163,184,.2);overflow:hidden;">
+              <div id="imp-bar-fill" style="height:100%;width:0%;background:linear-gradient(90deg,#816cf8,#48b5f9,#10d6f2);border-radius:999px;transition:width .25s ease;"></div>
+            </div>
+            <div id="imp-bar-stats" class="muted small mono" style="margin-top:6px;">新建 0 · 更新 0 · 跳过 0</div>
+          </div>
           <div style="display:flex;justify-content:space-between;align-items:center;margin-top:12px;gap:8px;flex-wrap:wrap;">
             <span id="imp-progress" class="muted small">确认映射无误后点击开始导入（支持最多 300 篇，自动分批上传）。</span>
             <button type="button" class="btn btn-primary small" id="imp-start">确认导入（${Math.min(files.length, 300)} 篇）</button>
@@ -1322,7 +1560,19 @@
       document.getElementById('imp-start').onclick = async () => {
         const startBtn = document.getElementById('imp-start');
         const prog = document.getElementById('imp-progress');
+        const barWrap = document.getElementById('imp-bar-wrap');
+        const barFill = document.getElementById('imp-bar-fill');
+        const barLabel = document.getElementById('imp-bar-label');
+        const barPct = document.getElementById('imp-bar-pct');
+        const barStats = document.getElementById('imp-bar-stats');
+
+        if (startBtn.dataset.done === '1') {
+          close();
+          renderPosts(el);
+          return;
+        }
         startBtn.disabled = true;
+        barWrap.hidden = false;
         const mapFolders = document.getElementById('imp-map-folders').checked;
         const stripRootFolder = document.getElementById('imp-strip-root').checked;
         const publishImmediately = document.getElementById('imp-status').value === 'published';
@@ -1330,13 +1580,15 @@
 
         try {
           const targetFiles = files.slice(0, 300);
+          const total = targetFiles.length;
           let totalNew = 0;
           let totalUpd = 0;
           let totalSkip = 0;
-          const chunkSize = 40;
-          for (let i = 0; i < targetFiles.length; i += chunkSize) {
+          let done = 0;
+          const chunkSize = 20;
+          for (let i = 0; i < total; i += chunkSize) {
             const slice = targetFiles.slice(i, i + chunkSize);
-            prog.textContent = `正在导入 ${i + 1} - ${Math.min(i + slice.length, targetFiles.length)} / ${targetFiles.length}…`;
+            barLabel.textContent = `正在导入 ${i + 1} - ${Math.min(i + slice.length, total)} / ${total} 篇（${slice[0].name}…）`;
             const payloadFiles = await Promise.all(
               slice.map((f) => new Promise((resolve) => {
                 const r = new FileReader();
@@ -1356,11 +1608,22 @@
             totalNew += Number(res.count || 0);
             totalUpd += Number(res.updatedCount || 0);
             totalSkip += Number(res.skippedCount || 0);
+            done = Math.min(i + slice.length, total);
+            const pct = Math.round((done / total) * 100);
+            barFill.style.width = `${pct}%`;
+            barPct.textContent = `${pct}%`;
+            barStats.textContent = `新建 ${totalNew} 篇 · 更新 ${totalUpd} 篇 · 跳过 ${totalSkip} 篇`;
           }
-          close();
-          toast(`导入完成：新建 ${totalNew} 篇 · 更新 ${totalUpd} 篇 · 跳过 ${totalSkip} 篇`, 'ok');
-          switchTab('posts');
+          barLabel.textContent = `✅ 导入完成（共处理 ${total} 篇）`;
+          barFill.style.background = '#10b981';
+          prog.textContent = `已完成：新建 ${totalNew} 篇 · 更新 ${totalUpd} 篇 · 跳过 ${totalSkip} 篇`;
+          startBtn.dataset.done = '1';
+          startBtn.disabled = false;
+          startBtn.textContent = '完成并刷新列表';
+          toast(`导入完成：新建 ${totalNew} · 更新 ${totalUpd} · 跳过 ${totalSkip}`, 'ok');
         } catch (err) {
+          barFill.style.background = '#ef4444';
+          barLabel.textContent = '❌ 导入中断';
           startBtn.disabled = false;
           prog.textContent = `导入失败：${err.message}`;
           toast(err.message, 'err');
@@ -1380,48 +1643,6 @@
       if (batchInput.files && batchInput.files.length) openImportPreviewModal(batchInput.files, false);
       batchInput.value = '';
     };
-    el.querySelectorAll('[data-edit]').forEach((b) => {
-      b.onclick = async () => {
-        const res = await api(`/api/admin/posts/${b.dataset.edit}`);
-        openPostEditor(res.post);
-      };
-    });
-    el.querySelectorAll('[data-revs]').forEach((b) => {
-      b.onclick = async () => {
-        const postId = b.dataset.revs;
-        const { revisions } = await api(`/api/admin/posts/${postId}/revisions`);
-        const wrap = document.getElementById('post-editor-wrap');
-        wrap.innerHTML = `
-          <div class="card" style="padding:14px;">
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-              <h4 style="margin:0;">文章 #${postId} 版本历史（共 ${revisions.length} 条）</h4>
-              <button class="btn small" id="rev-close">关闭</button>
-            </div>
-            ${revisions.map((r) => `
-              <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid rgba(148,163,184,.15);gap:10px;flex-wrap:wrap;">
-                <div class="small"><strong>${esc(r.title)}</strong> · <span class="muted">${esc(String(r.created_at).slice(0, 19).replace('T', ' '))} · ${esc(r.editor)} · ${r.content_md.length} 字</span></div>
-                <button class="btn small" data-restore-rev="${r.id}">一键回滚</button>
-              </div>`).join('') || '<p class="muted small">暂无历史版本</p>'}
-          </div>`;
-        document.getElementById('rev-close').onclick = () => { wrap.innerHTML = ''; };
-        wrap.querySelectorAll('[data-restore-rev]').forEach((rb) => {
-          rb.onclick = async () => {
-            if (!confirm('确认回滚到该历史版本？系统会自动保留一条新历史记录。')) return;
-            await api(`/api/admin/posts/${postId}/revisions/${rb.dataset.restoreRev}/restore`, { method: 'POST' });
-            toast('已成功回滚版本', 'ok');
-            switchTab('posts');
-          };
-        });
-      };
-    });
-    el.querySelectorAll('[data-del]').forEach((b) => {
-      b.onclick = async () => {
-        if (!confirm('确认删除这篇文章？此操作不可恢复。')) return;
-        await api(`/api/admin/posts/${b.dataset.del}`, { method: 'DELETE' });
-        toast('已删除', 'ok');
-        switchTab('posts');
-      };
-    });
   }
 
   function openPostEditor(post) {

@@ -72,4 +72,7 @@
 13. **多级文件夹批量导入博客（`import-batch` 增强）**：
     - 支持通过浏览器 `webkitdirectory` 选择整个多级文件夹（自动跳过 `.git`、`node_modules`、`.obsidian`、`.trash`、`__MACOSX` 及非 `.md`/`.markdown` 文件）。
     - 自动映射规则：1 级子文件夹 → 分类（`categories`），2 级及以上子文件夹 → 专栏（`series`），文件名数字前缀（如 `01-`、`02_`）→ `series_order` 排序号；Frontmatter 字段优先级高于目录推断。
-    - 前端提供可视化导入预览弹窗，支持切换 `按文件夹映射`、`忽略最外层根目录`、`存为草稿/立即发布` 与同名策略（`rename` / `skip` / `overwrite`），并按 40 篇分批上传（单次支持最多 300 篇）。
+    - 前端提供可视化导入预览弹窗，支持切换 `按文件夹映射`、`忽略最外层根目录`、`存为草稿/立即发布` 与同名策略（`rename` / `skip` / `overwrite`），并按 20 篇分批上传且内置可视化 **极光进度条**（百分比、批次提示、新建/更新/跳过实时统计）。
+14. **内容创作重构与批量操作（`POST /api/admin/posts/bulk`）**：
+    - 支持 `publish` / `draft` / `archive` / `pin` / `unpin` / `set_category` / `set_series` / `delete`（批量删除强制 `confirmed: true`）并全量写入审计日志。
+    - 文章管理页重构为：顶部 5 项交互式统计卡片（全部/已发布/草稿/归档/置顶）+ 关键词/状态/分类/专栏多维筛选栏 + 多选浮动批量操作栏 + 单行快捷发布/置顶切换。

@@ -1905,6 +1905,49 @@ async function handleRequest(req, res) {
         return finishLog();
       }
 
+      // 批量文章操作（发布 / 转草稿 / 归档 / 置顶 / 改分类 / 改专栏 / 删除）
+      if (method === 'POST' && pathname === '/api/admin/posts/bulk') {
+        const body = await readJsonBody(req);
+        const ids = Array.isArray(body.ids) ? body.ids.map((x) => Number(x)).filter((n) => Number.isInteger(n) && n > 0) : [];
+        if (!ids.length) {
+          bytesSent = sendJson(res, 400, { error: '请先勾选至少一篇文章' });
+          return finishLog();
+        }
+        const action = String(body.action || '');
+        const now = localISO();
+        const placeholders = ids.map(() => '?').join(',');
+        let affected = 0;
+
+        if (action === 'publish' || action === 'draft' || action === 'archive') {
+          const st = action === 'publish' ? 'published' : action;
+          affected = db.prepare(`UPDATE posts SET status = ?, updated_at = ? WHERE id IN (${placeholders})`).run(st, now, ...ids).changes;
+        } else if (action === 'pin') {
+          affected = db.prepare(`UPDATE posts SET is_pinned = 1, updated_at = ? WHERE id IN (${placeholders})`).run(now, ...ids).changes;
+        } else if (action === 'unpin') {
+          affected = db.prepare(`UPDATE posts SET is_pinned = 0, updated_at = ? WHERE id IN (${placeholders})`).run(now, ...ids).changes;
+        } else if (action === 'set_category') {
+          const catId = body.category_id ? Number(body.category_id) : null;
+          affected = db.prepare(`UPDATE posts SET category_id = ?, updated_at = ? WHERE id IN (${placeholders})`).run(catId, now, ...ids).changes;
+        } else if (action === 'set_series') {
+          const serId = body.series_id ? Number(body.series_id) : null;
+          affected = db.prepare(`UPDATE posts SET series_id = ?, updated_at = ? WHERE id IN (${placeholders})`).run(serId, now, ...ids).changes;
+        } else if (action === 'delete') {
+          if (body.confirmed !== true) {
+            bytesSent = sendJson(res, 400, { error: '批量删除需要二次确认（confirmed: true）' });
+            return finishLog();
+          }
+          db.prepare(`DELETE FROM post_tags WHERE post_id IN (${placeholders})`).run(...ids);
+          db.prepare(`DELETE FROM comments WHERE post_id IN (${placeholders})`).run(...ids);
+          affected = db.prepare(`DELETE FROM posts WHERE id IN (${placeholders})`).run(...ids).changes;
+        } else {
+          bytesSent = sendJson(res, 400, { error: `不支持的批量操作: ${action}` });
+          return finishLog();
+        }
+        recordAuditLog({ operator: user.username, module: 'posts', action: `bulk_${action}`, detail: { ids, affected }, ip });
+        bytesSent = sendJson(res, 200, { ok: true, action, affected });
+        return finishLog();
+      }
+
       // 批量导入 Markdown（支持多级文件夹映射分类/专栏、数字前缀排序、重复策略）与全站导出
       if (method === 'POST' && pathname === '/api/admin/posts/import-batch') {
         const body = await readJsonBody(req);
