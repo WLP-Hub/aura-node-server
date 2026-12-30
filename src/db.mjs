@@ -370,9 +370,32 @@ export function initDB() {
       ip TEXT NOT NULL,
       port INTEGER NOT NULL DEFAULT 22,
       username TEXT NOT NULL DEFAULT 'root',
+      group_name TEXT NOT NULL DEFAULT '默认分组',
       role TEXT DEFAULT '',
       expire_at TEXT DEFAULT '',
       note TEXT DEFAULT '',
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS bastion_acl (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      pattern TEXT NOT NULL,
+      level TEXT NOT NULL DEFAULT 'critical',
+      action TEXT NOT NULL DEFAULT 'deny',
+      enabled INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS bastion_tickets (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      applicant TEXT NOT NULL,
+      host_name TEXT NOT NULL,
+      duration TEXT NOT NULL DEFAULT '4h',
+      reason TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending',
+      reviewer TEXT DEFAULT '',
+      reviewed_at TEXT,
       created_at TEXT NOT NULL
     );
   `);
@@ -437,9 +460,19 @@ export function initDB() {
 
   const hostCount = db.prepare('SELECT COUNT(*) AS c FROM hosts').get().c;
   if (hostCount === 0) {
-    db.prepare('INSERT INTO hosts (name, ip, port, username, role, expire_at, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(
-      '本地 Ubuntu 虚拟机', '10.0.0.112', 22, 'root', '主节点 · Docker · 监控栈', '永久', '部署目录 /opt/aura-node-server', localISO()
+    db.prepare('INSERT INTO hosts (name, ip, port, username, group_name, role, expire_at, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(
+      '本地 Ubuntu 虚拟机', '10.0.0.112', 22, 'root', '本地环境', '主节点 · Docker · 监控栈', '永久', '部署目录 /opt/aura-node-server', localISO()
     );
+  }
+
+  const aclCount = db.prepare('SELECT COUNT(*) AS c FROM bastion_acl').get().c;
+  if (aclCount === 0) {
+    const now = localISO();
+    const insAcl = db.prepare('INSERT INTO bastion_acl (name, pattern, level, action, enabled, created_at) VALUES (?, ?, ?, ?, 1, ?)');
+    insAcl.run('禁止递归强删根目录', 'rm -rf /', 'critical', 'deny', now);
+    insAcl.run('禁止关机/重启指令', 'shutdown|reboot|init 0', 'critical', 'deny', now);
+    insAcl.run('禁止磁盘格式化/覆写', 'mkfs|dd if=', 'critical', 'deny', now);
+    insAcl.run('高危权限变更提醒', 'chmod 777', 'warn', 'warn', now);
   }
 
   dbInstance = db;
@@ -447,8 +480,12 @@ export function initDB() {
   return db;
 }
 
-/** 平滑迁移：为已存在的 access_logs 表补齐详细可观测字段 */
+/** 平滑迁移：为已存在的 access_logs 与 hosts 表补齐新字段 */
 function ensureAccessLogColumns(db) {
+  const hostCols = new Set(db.prepare('PRAGMA table_info(hosts)').all().map((c) => c.name));
+  if (!hostCols.has('group_name')) {
+    db.exec("ALTER TABLE hosts ADD COLUMN group_name TEXT NOT NULL DEFAULT '默认分组';");
+  }
   const existing = new Set(db.prepare('PRAGMA table_info(access_logs)').all().map((c) => c.name));
   const extraCols = [
     ['request_id', "TEXT DEFAULT '-'"],

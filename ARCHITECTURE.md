@@ -37,7 +37,7 @@ flowchart TD
 | 博客核心 | `categories`, `series`, `tags`, `posts`, `post_tags`, `post_revisions` | 分类、专栏/Wiki、标签、文章、多对多标签、版本历史回滚 |
 | 互动与社区 | `comments`, `links`, `guestbook` | 楼中楼评论（`parent_id`）、友链、访客留言板 |
 | 门户扩展 | `projects`, `custom_pages`, `short_links`, `bookmarks` | 关于页项目卡片、独立单页 CMS、短链跳转统计、运维网址导航 |
-| 运维与资产 | `monitors`, `hosts` | 服务 HTTP 拨测监控（迷你 Uptime Kuma）、SSH 主机资产清单 |
+| 运维与资产 | `monitors`, `hosts`, `bastion_acl`, `bastion_tickets` | 服务 HTTP 拨测、主机资产分组、JumpServer 风格命令 ACL 与授权工单 |
 | 安全与日志 | `ip_rules`, `access_logs`, `audit_logs`, `alert_rules` | IP 封禁、全量访问日志、操作审计日志、异常流量告警规则 |
 | AIOps 智能 | `ai_reports`, `qa_logs` | 定时/手动 AI 巡检历史报告、站内问答记录与热门 Top 20 |
 

@@ -1296,9 +1296,10 @@ async function handleRequest(req, res) {
           const name = String(body.name || '').trim();
           const hostIp = String(body.ip || '').trim();
           if (!name || !hostIp) return sendJson(res, 400, { error: '名称和 IP 不能为空' });
-          db.prepare('INSERT INTO hosts (name, ip, port, username, role, expire_at, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(
+          db.prepare('INSERT INTO hosts (name, ip, port, username, group_name, role, expire_at, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(
             name, hostIp, Math.max(1, Math.min(65535, Number(body.port) || 22)),
-            String(body.username || 'root').trim(), String(body.role || ''), String(body.expire_at || ''), String(body.note || ''), localISO()
+            String(body.username || 'root').trim(), String(body.group_name || '默认分组').trim(),
+            String(body.role || ''), String(body.expire_at || ''), String(body.note || ''), localISO()
           );
           bytesSent = sendJson(res, 201, { ok: true });
           return finishLog();
@@ -1408,6 +1409,82 @@ async function handleRequest(req, res) {
         });
         const results = await Promise.all(hostRows.map(probeOne));
         bytesSent = sendJson(res, 200, { ok: true, results });
+        return finishLog();
+      }
+
+      // 堡垒机：命令过滤 ACL 规则 CRUD（参考 JumpServer 命令防火墙）
+      if (pathname === '/api/admin/bastion/acl') {
+        if (method === 'GET') {
+          bytesSent = sendJson(res, 200, { rules: db.prepare('SELECT * FROM bastion_acl ORDER BY id ASC').all() });
+          return finishLog();
+        }
+        if (method === 'POST') {
+          const body = await readJsonBody(req);
+          const name = String(body.name || '').trim();
+          const pattern = String(body.pattern || '').trim();
+          if (!name || !pattern) return sendJson(res, 400, { error: '规则名称与匹配正则不能为空' });
+          const level = ['critical', 'high', 'warn'].includes(body.level) ? body.level : 'critical';
+          const action = body.action === 'warn' ? 'warn' : 'deny';
+          db.prepare('INSERT INTO bastion_acl (name, pattern, level, action, enabled, created_at) VALUES (?, ?, ?, ?, 1, ?)').run(name, pattern, level, action, localISO());
+          recordAuditLog({ operator: user.username, module: 'bastion', action: 'acl_create', detail: { name, pattern, action }, ip });
+          bytesSent = sendJson(res, 201, { ok: true });
+          return finishLog();
+        }
+      }
+      const aclMatch = pathname.match(/^\/api\/admin\/bastion\/acl\/(\d+)$/);
+      if (aclMatch) {
+        const id = Number(aclMatch[1]);
+        if (method === 'PATCH') {
+          const body = await readJsonBody(req);
+          db.prepare('UPDATE bastion_acl SET enabled = ? WHERE id = ?').run(body.enabled ? 1 : 0, id);
+          bytesSent = sendJson(res, 200, { ok: true });
+          return finishLog();
+        }
+        if (method === 'DELETE') {
+          db.prepare('DELETE FROM bastion_acl WHERE id = ?').run(id);
+          bytesSent = sendJson(res, 200, { ok: true });
+          return finishLog();
+        }
+      }
+
+      // 堡垒机：临时授权工单与审批闭环（参考 JumpServer 工单系统）
+      if (pathname === '/api/admin/bastion/tickets') {
+        if (method === 'GET') {
+          bytesSent = sendJson(res, 200, { tickets: db.prepare('SELECT * FROM bastion_tickets ORDER BY id DESC LIMIT 100').all() });
+          return finishLog();
+        }
+        if (method === 'POST') {
+          const body = await readJsonBody(req);
+          const hostName = String(body.host_name || '').trim();
+          const reason = String(body.reason || '').trim();
+          const duration = String(body.duration || '4h').trim();
+          if (!hostName || !reason) return sendJson(res, 400, { error: '目标主机与申请原因不能为空' });
+          db.prepare('INSERT INTO bastion_tickets (applicant, host_name, duration, reason, status, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(
+            user.username, hostName, duration, reason, 'pending', localISO()
+          );
+          recordAuditLog({ operator: user.username, module: 'bastion', action: 'ticket_create', detail: { hostName, duration, reason }, ip });
+          bytesSent = sendJson(res, 201, { ok: true });
+          return finishLog();
+        }
+      }
+      const tkMatch = pathname.match(/^\/api\/admin\/bastion\/tickets\/(\d+)$/);
+      if (method === 'PATCH' && tkMatch) {
+        const body = await readJsonBody(req);
+        const status = body.status === 'approved' ? 'approved' : 'rejected';
+        db.prepare('UPDATE bastion_tickets SET status = ?, reviewer = ?, reviewed_at = ? WHERE id = ?').run(status, user.username, localISO(), Number(tkMatch[1]));
+        recordAuditLog({ operator: user.username, module: 'bastion', action: `ticket_${status}`, detail: { id: tkMatch[1] }, ip });
+        bytesSent = sendJson(res, 200, { ok: true });
+        return finishLog();
+      }
+
+      // 堡垒机：导出会话审计 CSV
+      if (method === 'GET' && pathname === '/api/admin/bastion/audit/export') {
+        const rows = db.prepare("SELECT time, operator, action, status, detail_json, ip FROM audit_logs WHERE module = 'bastion' ORDER BY id DESC LIMIT 1000").all();
+        const headers = ['time', 'operator', 'action', 'status', 'detail_json', 'ip'];
+        const csv = [headers.join(','), ...rows.map((r) => headers.map((h) => csvCell(r[h])).join(','))].join('\n');
+        bytesSent = sendText(res, 200, csv, 'text/csv; charset=utf-8', {
+          'Content-Disposition': `attachment; filename="bastion-audit-${localDateKey()}.csv"`,
+        });
         return finishLog();
       }
 

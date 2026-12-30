@@ -755,18 +755,25 @@
   }
 
   async function renderBastion(el, subTab = 'assets', preselect = null) {
-    const [{ hosts }, keyInfo, histInfo] = await Promise.all([
+    const [{ hosts }, keyInfo, histInfo, aclInfo, tkInfo] = await Promise.all([
       api('/api/admin/hosts'),
       api('/api/admin/bastion/key').catch(() => ({ exists: false, pubKey: '' })),
       api('/api/admin/bastion/history').catch(() => ({ history: [] })),
+      api('/api/admin/bastion/acl').catch(() => ({ rules: [] })),
+      api('/api/admin/bastion/tickets').catch(() => ({ tickets: [] })),
     ]);
     const hostList = hosts || [];
+    const aclList = aclInfo.rules || [];
+    const tkList = tkInfo.tickets || [];
+    const pendingTk = tkList.filter((t) => t.status === 'pending').length;
     const cur = preselect || hostList[0] || { name: '本地虚拟机', ip: location.hostname || '10.0.0.112', port: 22, username: 'root' };
     const subTabs = [
       ['assets', `🖥 主机资产 (${hostList.length})`],
       ['terminal', '⚡ 远程诊断终端'],
       ['templates', '📋 连接模板 / SCP'],
       ['keys', `🔑 密钥托管${keyInfo.exists ? ' (已就绪)' : ''}`],
+      ['acl', `🛡 命令 ACL (${aclList.length})`],
+      ['tickets', `🎫 授权工单${pendingTk ? ` (${pendingTk} 待审)` : ''}`],
       ['audit', `📑 会话审计 (${(histInfo.history || []).length})`],
     ];
 
@@ -791,32 +798,37 @@
     const panel = document.getElementById('bs-panel');
 
     if (subTab === 'assets') {
+      const groups = [...new Set(hostList.map((h) => h.group_name || '默认分组'))];
       panel.innerHTML = `
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
-          <strong class="small">主机资产管理（已登记 ${hostList.length} 台）</strong>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <strong class="small">主机资产（${hostList.length} 台）</strong>
+            <select id="bs-grp-filter" style="width:130px;"><option value="">全部分组</option>${groups.map((g) => `<option value="${esc(g)}">${esc(g)}</option>`).join('')}</select>
+            <input id="bs-asset-q" placeholder="搜索主机名或 IP…" style="width:170px;" />
+          </div>
           <button type="button" class="btn btn-primary small" id="bs-probe-all">批量探测全部连通性</button>
         </div>
         <div id="bs-all-out" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;"></div>
-        <form id="bs-host-form" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;margin-bottom:12px;">
+        <form id="bs-host-form" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;margin-bottom:12px;">
           <input name="name" placeholder="主机名称 *" required />
           <input name="ip" placeholder="IP / 域名 *" required />
           <input name="port" type="number" value="22" placeholder="端口" />
           <input name="username" value="root" placeholder="用户名" />
+          <input name="group_name" value="生产环境" placeholder="分组" />
           <input name="role" placeholder="用途 / 标签" />
-          <input name="expire_at" placeholder="到期时间" />
           <button class="btn btn-primary small">+ 添加主机</button>
         </form>
         <div style="overflow-x:auto;">
           <table style="width:100%;border-collapse:collapse;font-size:13px;">
-            <thead><tr style="text-align:left;border-bottom:1px solid rgba(148,163,184,.25);"><th>主机</th><th>SSH 地址</th><th>用途</th><th>到期</th><th>操作</th></tr></thead>
-            <tbody>
+            <thead><tr style="text-align:left;border-bottom:1px solid rgba(148,163,184,.25);"><th>分组</th><th>主机</th><th>SSH 地址</th><th>用途</th><th>操作</th></tr></thead>
+            <tbody id="bs-host-tbody">
               ${hostList.map((h, idx) => {
                 const sshCmd = `ssh -p ${h.port} ${h.username}@${h.ip}`;
-                return `<tr style="border-bottom:1px solid rgba(148,163,184,.12);">
-                  <td style="padding:7px 4px;"><strong>${esc(h.name)}</strong></td>
+                return `<tr data-bs-grp="${esc(h.group_name || '默认分组')}" data-bs-kw="${esc((h.name + ' ' + h.ip + ' ' + (h.role || '')).toLowerCase())}" style="border-bottom:1px solid rgba(148,163,184,.12);">
+                  <td style="padding:7px 4px;"><span class="badge small">${esc(h.group_name || '默认分组')}</span></td>
+                  <td><strong>${esc(h.name)}</strong></td>
                   <td class="mono">${esc(h.username)}@${esc(h.ip)}:${h.port}</td>
                   <td>${esc(h.role || '-')}</td>
-                  <td class="muted small">${esc(h.expire_at || '-')}</td>
                   <td style="white-space:nowrap;">
                     <button class="btn btn-primary small" data-bs-go="${idx}">诊断</button>
                     <button class="btn small" data-bs-tpl="${idx}">模板</button>
@@ -828,6 +840,17 @@
             </tbody>
           </table>
         </div>`;
+      const applyHostFilter = () => {
+        const g = document.getElementById('bs-grp-filter').value;
+        const q = document.getElementById('bs-asset-q').value.trim().toLowerCase();
+        panel.querySelectorAll('#bs-host-tbody tr[data-bs-grp]').forEach((tr) => {
+          const okG = !g || tr.dataset.bsGrp === g;
+          const okQ = !q || tr.dataset.bsKw.includes(q);
+          tr.style.display = okG && okQ ? '' : 'none';
+        });
+      };
+      document.getElementById('bs-grp-filter').onchange = applyHostFilter;
+      document.getElementById('bs-asset-q').oninput = applyHostFilter;
       document.getElementById('bs-host-form').onsubmit = async (e) => {
         e.preventDefault();
         await api('/api/admin/hosts', { method: 'POST', body: JSON.stringify(Object.fromEntries(new FormData(e.target).entries())) });
@@ -939,13 +962,85 @@
         toast('密钥已就绪', 'ok');
         renderBastion(el, 'keys', cur);
       };
-    } else if (subTab === 'audit') {
+    } else if (subTab === 'acl') {
       panel.innerHTML = `
+        <strong class="small" style="display:block;margin-bottom:8px;">🛡 命令过滤 ACL 防火墙（参考 JumpServer 命令管控）</strong>
+        <form id="bs-acl-form" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+          <input name="name" placeholder="规则名 *" style="width:160px;" required />
+          <input name="pattern" placeholder="匹配正则（如 rm -rf|reboot）*" style="flex:1;min-width:180px;" required />
+          <select name="level" style="width:100px;"><option value="critical">critical</option><option value="high">high</option><option value="warn">warn</option></select>
+          <select name="action" style="width:100px;"><option value="deny">拦截 deny</option><option value="warn">提醒 warn</option></select>
+          <button class="btn btn-primary small">添加规则</button>
+        </form>
+        ${aclList.map((r) => `
+          <div style="display:flex;justify-content:space-between;align-items:center;padding:7px 0;border-bottom:1px solid rgba(148,163,184,.14);gap:8px;flex-wrap:wrap;font-size:13px;">
+            <span><span class="badge small" style="color:${r.level === 'critical' ? '#ef4444' : '#f59e0b'};">${esc(r.level)}</span> <strong>${esc(r.name)}</strong> · <code class="mono small">${esc(r.pattern)}</code> · <span class="muted">${esc(r.action)}</span></span>
+            <div style="display:flex;gap:6px;">
+              <button class="btn small" data-acl-tog="${r.id}" data-next="${r.enabled ? 0 : 1}">${r.enabled ? '禁用' : '启用'}</button>
+              <button class="btn small" data-acl-del="${r.id}" style="color:#ef4444;">删</button>
+            </div>
+          </div>`).join('')}`;
+      document.getElementById('bs-acl-form').onsubmit = async (e) => {
+        e.preventDefault();
+        await api('/api/admin/bastion/acl', { method: 'POST', body: JSON.stringify(Object.fromEntries(new FormData(e.target).entries())) });
+        toast('已添加命令过滤规则', 'ok');
+        renderBastion(el, 'acl', cur);
+      };
+      panel.querySelectorAll('[data-acl-tog]').forEach((b) => (b.onclick = async () => {
+        await api(`/api/admin/bastion/acl/${b.dataset.aclTog}`, { method: 'PATCH', body: JSON.stringify({ enabled: b.dataset.next === '1' }) });
+        renderBastion(el, 'acl', cur);
+      }));
+      panel.querySelectorAll('[data-acl-del]').forEach((b) => (b.onclick = async () => {
+        await api(`/api/admin/bastion/acl/${b.dataset.aclDel}`, { method: 'DELETE' });
+        renderBastion(el, 'acl', cur);
+      }));
+    } else if (subTab === 'tickets') {
+      panel.innerHTML = `
+        <strong class="small" style="display:block;margin-bottom:8px;">🎫 临时授权工单与审批闭环（参考 JumpServer 工单）</strong>
+        <form id="bs-tk-form" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+          <input name="host_name" value="${esc(cur.name)}" placeholder="目标主机 *" style="width:160px;" required />
+          <select name="duration" style="width:90px;"><option value="1h">1 小时</option><option value="4h" selected>4 小时</option><option value="24h">24 小时</option></select>
+          <input name="reason" placeholder="申请原因 *" style="flex:1;min-width:200px;" required />
+          <button class="btn btn-primary small">提交工单申请</button>
+        </form>
+        ${tkList.map((t) => `
+          <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid rgba(148,163,184,.14);gap:8px;flex-wrap:wrap;font-size:13px;">
+            <div>
+              <strong>${esc(t.host_name)}</strong> <span class="badge small">${esc(t.duration)}</span> <span class="badge small" style="color:${t.status === 'approved' ? '#10b981' : t.status === 'rejected' ? '#ef4444' : '#f59e0b'};">${esc(t.status)}</span>
+              <div class="muted small">申请人：${esc(t.applicant)} · 原因：${esc(t.reason)} ${t.reviewer ? `· 审批人：${esc(t.reviewer)}` : ''}</div>
+            </div>
+            ${t.status === 'pending' ? `<div style="display:flex;gap:6px;"><button class="btn btn-primary small" data-tk-act="${t.id}" data-st="approved">通过</button><button class="btn small" data-tk-act="${t.id}" data-st="rejected" style="color:#ef4444;">驳回</button></div>` : ''}
+          </div>`).join('') || '<p class="muted small">暂无授权工单</p>'}`;
+      document.getElementById('bs-tk-form').onsubmit = async (e) => {
+        e.preventDefault();
+        await api('/api/admin/bastion/tickets', { method: 'POST', body: JSON.stringify(Object.fromEntries(new FormData(e.target).entries())) });
+        toast('工单已提交', 'ok');
+        renderBastion(el, 'tickets', cur);
+      };
+      panel.querySelectorAll('[data-tk-act]').forEach((b) => (b.onclick = async () => {
+        await api(`/api/admin/bastion/tickets/${b.dataset.tkAct}`, { method: 'PATCH', body: JSON.stringify({ status: b.dataset.st }) });
+        toast(b.dataset.st === 'approved' ? '工单已通过' : '工单已驳回', 'ok');
+        renderBastion(el, 'tickets', cur);
+      }));
+    } else if (subTab === 'audit') {
+      const hRows = histInfo.history || [];
+      const okRows = hRows.filter((h) => h.status === 'success').length;
+      const rate = hRows.length ? Math.round((okRows / hRows.length) * 100) : 100;
+      panel.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <span class="badge small">最近操作：${hRows.length}</span>
+            <span class="badge small">成功率：${rate}%</span>
+            <span class="badge small">ACL 规则：${aclList.length}</span>
+            <span class="badge small">待审工单：${pendingTk}</span>
+          </div>
+          <a class="btn small btn-primary" href="/api/admin/bastion/audit/export">导出审计 CSV</a>
+        </div>
         <div style="overflow-x:auto;">
           <table style="width:100%;border-collapse:collapse;font-size:12px;">
             <thead><tr style="text-align:left;border-bottom:1px solid rgba(148,163,184,.25);"><th>时间</th><th>操作人</th><th>动作</th><th>状态</th><th>详情</th></tr></thead>
             <tbody>
-              ${(histInfo.history || []).map((h) => `<tr style="border-bottom:1px solid rgba(148,163,184,.12);"><td style="padding:5px 4px;white-space:nowrap;">${esc(String(h.time).slice(5, 19).replace('T', ' '))}</td><td>${esc(h.operator)}</td><td><strong>${esc(h.action)}</strong></td><td style="color:${h.status === 'success' ? '#10b981' : '#f59e0b'};">${esc(h.status)}</td><td class="mono muted">${esc(String(h.detail_json || '').slice(0, 120))}</td></tr>`).join('') || '<tr><td colspan="5" class="muted" style="padding:10px;">暂无堡垒机操作审计记录</td></tr>'}
+              ${hRows.map((h) => `<tr style="border-bottom:1px solid rgba(148,163,184,.12);"><td style="padding:5px 4px;white-space:nowrap;">${esc(String(h.time).slice(5, 19).replace('T', ' '))}</td><td>${esc(h.operator)}</td><td><strong>${esc(h.action)}</strong></td><td style="color:${h.status === 'success' ? '#10b981' : '#f59e0b'};">${esc(h.status)}</td><td class="mono muted">${esc(String(h.detail_json || '').slice(0, 120))}</td></tr>`).join('') || '<tr><td colspan="5" class="muted" style="padding:10px;">暂无堡垒机操作审计记录</td></tr>'}
             </tbody>
           </table>
         </div>`;
