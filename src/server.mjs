@@ -2018,6 +2018,7 @@ async function handleRequest(req, res) {
             dirParts = dirParts.slice(1);
           }
 
+          const autoCreateBoth = Boolean(body.autoCreateBoth);
           let catName = '';
           let seriesName = '';
           if (meta.categories || meta.category) {
@@ -2029,6 +2030,9 @@ async function handleRequest(req, res) {
             seriesName = String(Array.isArray(meta.series) ? meta.series[0] : meta.series).trim();
           } else if (mapFolders && dirParts.length >= 2) {
             seriesName = dirParts.slice(1).map((d) => stripOrderPrefix(d) || d).join(' / ');
+          } else if (mapFolders && autoCreateBoth && catName) {
+            // 纯本地规则：仅 1 级目录时同步自动创建同名专栏/系列
+            seriesName = catName;
           }
 
           const catExisted = catName ? Boolean(db.prepare('SELECT id FROM categories WHERE name = ?').get(catName)) : true;

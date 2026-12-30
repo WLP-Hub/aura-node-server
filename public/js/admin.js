@@ -1491,6 +1491,9 @@
             <label style="display:flex;align-items:center;gap:5px;cursor:pointer;">
               <input type="checkbox" id="imp-strip-root" ${isFolder ? 'checked' : ''} /> 忽略最外层根文件夹
             </label>
+            <label style="display:flex;align-items:center;gap:5px;cursor:pointer;" title="纯本地规则，不依赖 AI：只有 1 级子目录时，自动同时创建「分类」和同名「专栏 / 系列」">
+              <input type="checkbox" id="imp-auto-both" ${isFolder ? 'checked' : ''} /> 1 级目录同时建专栏/系列
+            </label>
             <label style="display:flex;align-items:center;gap:5px;">
               <span>状态：</span>
               <select id="imp-status" style="width:auto;padding:3px 6px;">
@@ -1532,6 +1535,7 @@
       const renderPreview = () => {
         const mapFolders = document.getElementById('imp-map-folders').checked;
         const stripRoot = document.getElementById('imp-strip-root').checked;
+        const autoBoth = document.getElementById('imp-auto-both').checked;
         const cats = new Set();
         const sers = new Set();
         const rows = files.slice(0, 300).map((f) => {
@@ -1542,7 +1546,9 @@
           let dirs = parts.slice(0, -1);
           if (stripRoot && dirs.length >= 1) dirs = dirs.slice(1);
           const cat = mapFolders && dirs.length >= 1 ? (stripOrd(dirs[0]) || dirs[0]) : '';
-          const ser = mapFolders && dirs.length >= 2 ? dirs.slice(1).map((d) => stripOrd(d) || d).join(' / ') : '';
+          const ser = mapFolders && dirs.length >= 2
+            ? dirs.slice(1).map((d) => stripOrd(d) || d).join(' / ')
+            : (mapFolders && autoBoth && cat ? cat : '');
           if (cat) cats.add(cat);
           if (ser) sers.add(ser);
           return `<div style="display:flex;justify-content:space-between;gap:10px;padding:4px 0;border-bottom:1px solid rgba(148,163,184,.12);">
@@ -1556,6 +1562,7 @@
       renderPreview();
       document.getElementById('imp-map-folders').onchange = renderPreview;
       document.getElementById('imp-strip-root').onchange = renderPreview;
+      document.getElementById('imp-auto-both').onchange = renderPreview;
 
       document.getElementById('imp-start').onclick = async () => {
         const startBtn = document.getElementById('imp-start');
@@ -1575,6 +1582,7 @@
         barWrap.hidden = false;
         const mapFolders = document.getElementById('imp-map-folders').checked;
         const stripRootFolder = document.getElementById('imp-strip-root').checked;
+        const autoCreateBoth = document.getElementById('imp-auto-both').checked;
         const publishImmediately = document.getElementById('imp-status').value === 'published';
         const duplicateStrategy = document.getElementById('imp-dup').value;
 
@@ -1584,6 +1592,8 @@
           let totalNew = 0;
           let totalUpd = 0;
           let totalSkip = 0;
+          const newCats = new Set();
+          const newSers = new Set();
           let done = 0;
           const chunkSize = 20;
           for (let i = 0; i < total; i += chunkSize) {
@@ -1603,20 +1613,22 @@
             );
             const res = await api('/api/admin/posts/import-batch', {
               method: 'POST',
-              body: JSON.stringify({ files: payloadFiles, mapFolders, stripRootFolder, publishImmediately, duplicateStrategy }),
+              body: JSON.stringify({ files: payloadFiles, mapFolders, stripRootFolder, autoCreateBoth, publishImmediately, duplicateStrategy }),
             });
             totalNew += Number(res.count || 0);
             totalUpd += Number(res.updatedCount || 0);
             totalSkip += Number(res.skippedCount || 0);
+            (res.createdCategories || []).forEach((c) => newCats.add(c));
+            (res.createdSeries || []).forEach((s) => newSers.add(s));
             done = Math.min(i + slice.length, total);
             const pct = Math.round((done / total) * 100);
             barFill.style.width = `${pct}%`;
             barPct.textContent = `${pct}%`;
-            barStats.textContent = `新建 ${totalNew} 篇 · 更新 ${totalUpd} 篇 · 跳过 ${totalSkip} 篇`;
+            barStats.textContent = `新建 ${totalNew} 篇 · 更新 ${totalUpd} 篇 · 跳过 ${totalSkip} 篇 · 自动新建分类 ${newCats.size} 个 / 专栏 ${newSers.size} 个`;
           }
           barLabel.textContent = `✅ 导入完成（共处理 ${total} 篇）`;
           barFill.style.background = '#10b981';
-          prog.textContent = `已完成：新建 ${totalNew} 篇 · 更新 ${totalUpd} 篇 · 跳过 ${totalSkip} 篇`;
+          prog.textContent = `已完成：新建 ${totalNew} · 更新 ${totalUpd} · 跳过 ${totalSkip} · 自动新建分类 ${newCats.size} 个 / 专栏 ${newSers.size} 个`;
           startBtn.dataset.done = '1';
           startBtn.disabled = false;
           startBtn.textContent = '完成并刷新列表';
