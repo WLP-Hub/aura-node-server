@@ -36,7 +36,7 @@
 ### 后台管理 API（`/api/admin/*`，均需管理员会话 Cookie）
 - **概览与监控**：`GET /overview`、`GET /status`、`GET /stats`、`GET /monitoring/probe`、`POST /monitoring/start`、`POST /monitoring/stop`
 - **容器/镜像/卷/网络管理（经 `container-exporter` 受控代理）**：`GET /containers`、`GET /containers/:id/inspect`（敏感变量自动脱敏）、`POST /containers/:id/(start|stop|restart)`、`DELETE /containers/:id`（仅限已停止非主容器）、`GET /containers/:id/logs`、`GET /images`、`POST /images/prune`、`GET /volumes`、`POST /volumes/prune`、`GET /networks`
-- **服务拨测 / 主机资产 / 迁徙包 / 跳板机**：`GET/POST/DELETE /monitors`、`POST /monitors/check-all`、`GET/POST/DELETE /hosts`、`GET /export/bundle`、`POST /bastion/probe`（TCP/SSH Banner 探测）、`POST /bastion/exec`（白名单只读远程诊断 + 审计留痕）
+- **服务拨测 / 主机资产 / 迁移包 / 跳板机**：`GET/POST/DELETE /monitors`、`POST /monitors/check-all`、`GET/POST/DELETE /hosts`、`GET /export/bundle`、`GET /bastion/key`、`POST /bastion/key/generate`、`POST /bastion/probe`、`POST /bastion/probe-all`、`GET /bastion/history`、`POST /bastion/exec`（12 条白名单只读诊断 + 审计留痕）
 - **文章管理**：`GET/POST /posts`、`GET/PUT/DELETE /posts/:id`、`GET /posts/:id/revisions`、`POST /posts/:id/revisions/:revId/restore`、`POST /posts/import`、`POST /posts/import-batch`、`GET /posts/:id/export`、`GET /posts/export-all`、`POST /markdown/preview`
 - **分类/专栏/标签/项目/单页/短链/书签**：`categories`、`series`、`tags`、`projects`、`pages`、`short-links`、`bookmarks`、`guestbook`
 - **安全与审计**：`GET /audit/score`、`POST /audit/media-scan`、`POST /audit/media-clean`、`GET /audit/seo`、`POST /audit/seo/apply`、`GET/POST/DELETE /ip-rules`、`GET/POST/PATCH/DELETE /alerts`

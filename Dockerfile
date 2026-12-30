@@ -9,8 +9,8 @@ ENV NODE_ENV=production \
 
 WORKDIR /app
 
-# 仅安装时区数据，保持镜像轻巧安全
-RUN apk add --no-cache tzdata && \
+# 安装时区数据与轻量 openssh-client（用于跳板机免密只读诊断）
+RUN apk add --no-cache tzdata openssh-client && \
     cp /usr/share/zoneinfo/Asia/Shanghai /etc/localtime && \
     echo "Asia/Shanghai" > /etc/timezone
 

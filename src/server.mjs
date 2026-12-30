@@ -1348,6 +1348,76 @@ async function handleRequest(req, res) {
         return finishLog();
       }
 
+      // 跳板机：管理持久化 ED25519 密钥对（存放在 ./data/ssh，权限 600，绝不入库）
+      const bastionKeyDir = path.join(CONFIG.dirs.data, 'ssh');
+      const bastionPriv = path.join(bastionKeyDir, 'id_ed25519');
+      const bastionPub = path.join(bastionKeyDir, 'id_ed25519.pub');
+      if (method === 'GET' && pathname === '/api/admin/bastion/key') {
+        if (!fs.existsSync(bastionPub)) {
+          bytesSent = sendJson(res, 200, { exists: false, pubKey: '' });
+          return finishLog();
+        }
+        const pubKey = fs.readFileSync(bastionPub, 'utf8').trim();
+        bytesSent = sendJson(res, 200, { exists: true, pubKey });
+        return finishLog();
+      }
+      if (method === 'POST' && pathname === '/api/admin/bastion/key/generate') {
+        fs.mkdirSync(bastionKeyDir, { recursive: true, mode: 0o700 });
+        if (fs.existsSync(bastionPriv) && !fs.existsSync(bastionPub)) fs.unlinkSync(bastionPriv);
+        if (!fs.existsSync(bastionPriv)) {
+          const genRes = await new Promise((resolve) => {
+            execFile('ssh-keygen', ['-t', 'ed25519', '-N', '', '-C', 'aura-bastion', '-f', bastionPriv], { timeout: 10000 }, (err, _o, stderr) => {
+              resolve({ ok: !err, err: err ? String(stderr || err.message) : '' });
+            });
+          });
+          if (!genRes.ok) {
+            bytesSent = sendJson(res, 500, { ok: false, error: `生成密钥失败：${genRes.err}` });
+            return finishLog();
+          }
+          try { fs.chmodSync(bastionPriv, 0o600); } catch { /* ignore */ }
+        }
+        const pubKey = fs.readFileSync(bastionPub, 'utf8').trim();
+        recordAuditLog({ operator: user.username, module: 'bastion', action: 'generate_key', ip });
+        bytesSent = sendJson(res, 200, { ok: true, exists: true, pubKey });
+        return finishLog();
+      }
+
+      // 跳板机：批量探测所有已登记主机资产的 TCP 连通性与 SSH Banner
+      if (method === 'POST' && pathname === '/api/admin/bastion/probe-all') {
+        const hostRows = db.prepare('SELECT id, name, ip, port, username FROM hosts ORDER BY id ASC').all();
+        const probeOne = (h) => new Promise((resolve) => {
+          const t0 = Date.now();
+          const sock = new net.Socket();
+          let banner = '';
+          let done = false;
+          const finish = (ok, err = '') => {
+            if (done) return;
+            done = true;
+            try { sock.destroy(); } catch { /* ignore */ }
+            resolve({ id: h.id, name: h.name, ip: h.ip, port: h.port, ok, latencyMs: Date.now() - t0, banner: banner.trim().slice(0, 80), error: err });
+          };
+          sock.setTimeout(2500);
+          sock.on('data', (chunk) => {
+            banner += chunk.toString('utf8');
+            if (banner.includes('\n') || banner.length >= 64) finish(true);
+          });
+          sock.on('connect', () => setTimeout(() => finish(true), 350));
+          sock.on('timeout', () => finish(false, '超时'));
+          sock.on('error', (e) => finish(false, e.message));
+          sock.connect(Number(h.port) || 22, h.ip);
+        });
+        const results = await Promise.all(hostRows.map(probeOne));
+        bytesSent = sendJson(res, 200, { ok: true, results });
+        return finishLog();
+      }
+
+      // 跳板机：查询最近跳板机审计记录（会话回放列表）
+      if (method === 'GET' && pathname === '/api/admin/bastion/history') {
+        const rows = db.prepare("SELECT time, operator, action, status, detail_json FROM audit_logs WHERE module = 'bastion' ORDER BY id DESC LIMIT 15").all();
+        bytesSent = sendJson(res, 200, { history: rows });
+        return finishLog();
+      }
+
       // 跳板机：白名单只读远程诊断命令（严格禁止任意命令注入，仅允许免密 SSH 执行，全程审计）
       const BASTION_ALLOWED_CMDS = {
         uptime: 'uptime',
@@ -1358,6 +1428,10 @@ async function handleRequest(req, res) {
         docker: 'docker ps --format "table {{.Names}}\\t{{.Status}}\\t{{.Ports}}"',
         top_cpu: 'ps aux --sort=-%cpu | head -n 11',
         top_mem: 'ps aux --sort=-%mem | head -n 11',
+        last_logins: 'last -n 8',
+        failed_ssh: 'grep "Failed password" /var/log/auth.log 2>/dev/null | tail -n 10 || echo "无失败记录或无权读取"',
+        systemd_failed: 'systemctl --failed --no-pager 2>/dev/null || echo "无 systemctl"',
+        dmesg_oom: 'dmesg -T 2>/dev/null | grep -i -E "oom|killed" | tail -n 8 || echo "未发现 OOM 记录"',
       };
       if (method === 'POST' && pathname === '/api/admin/bastion/exec') {
         const body = await readJsonBody(req);
@@ -1377,11 +1451,14 @@ async function handleRequest(req, res) {
         const sshArgs = [
           '-o', 'BatchMode=yes',
           '-o', 'StrictHostKeyChecking=no',
+          '-o', 'UserKnownHostsFile=/dev/null',
           '-o', 'ConnectTimeout=5',
+          ...(fs.existsSync(bastionPriv) ? ['-i', bastionPriv] : []),
           '-p', String(hostPort),
           `${sshUser}@${hostIp}`,
           remoteCmd,
         ];
+        const t0 = Date.now();
         const execOut = await new Promise((resolve) => {
           execFile('ssh', sshArgs, { timeout: 10000 }, (err, stdout, stderr) => {
             if (err) {
@@ -1391,23 +1468,24 @@ async function handleRequest(req, res) {
                 noSshClient: noBin,
                 output: String(stderr || err.message || ''),
                 tip: noBin
-                  ? '当前运行容器未安装 openssh-client，请使用右侧「复制 SSH / ProxyJump 命令」在本机终端连接。'
-                  : '请先将本机 SSH 公钥添加到目标主机 ~/.ssh/authorized_keys 以启用免密诊断。',
+                  ? '当前运行环境未安装 openssh-client。'
+                  : '请先在上方点击「生成 ED25519 公钥」，并将公钥追加到目标主机的 ~/.ssh/authorized_keys 中。',
               });
             } else {
               resolve({ ok: true, output: String(stdout || '') });
             }
           });
         });
+        const latencyMs = Date.now() - t0;
         recordAuditLog({
           operator: user.username,
           module: 'bastion',
           action: `exec_${cmdKey}`,
           status: execOut.ok ? 'success' : 'failed',
-          detail: { target: `${sshUser}@${hostIp}:${hostPort}`, cmd: remoteCmd },
+          detail: { target: `${sshUser}@${hostIp}:${hostPort}`, cmd: remoteCmd, latencyMs },
           ip,
         });
-        bytesSent = sendJson(res, 200, { ...execOut, cmd: remoteCmd, target: `${sshUser}@${hostIp}:${hostPort}` });
+        bytesSent = sendJson(res, 200, { ...execOut, cmd: remoteCmd, latencyMs, target: `${sshUser}@${hostIp}:${hostPort}` });
         return finishLog();
       }
 
