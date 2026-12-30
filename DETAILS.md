@@ -116,3 +116,6 @@
 - **文章版本 Diff 对比**：`GET /api/admin/posts/:id/revisions/:revId/diff`（历史记录面板点击 `Diff 对比` 高亮查看增删行）。
 - **私密专栏邀请码**：`invite_codes` 表 + `GET/POST/DELETE /api/admin/invite-codes` + `POST /api/series/:slug/verify-invite`。
 - **全文检索与 `Ctrl + K` 命令面板升级**：搜索匹配标题、摘要、正文与代码块并返回高亮上下文片段；命令面板新增页面快捷跳转、深浅色切换与一键打印。
+- **现代左侧边栏控制台 & 内嵌 Grafana 大屏**：
+  - 后台重构为左侧固定分组侧边栏（`242px`，移动端抽屉式折叠）+ 右侧宽屏工作区（`1560px`），顶部面包屑栏提供快速刷新与前台直达。
+  - `概览与大屏` 新增 **`Grafana 监控大屏`** 子视图，直接内嵌 `http://<host>:3001/d/aura-node-overview/af15993`（支持 `1h/6h/24h/7d` 时间切换、深浅色切换与 30s 自动刷新）；`monitoring/docker-compose.monitoring.yml` 已开启 `GF_SECURITY_ALLOW_EMBEDDING=true` 与匿名只读 `Viewer`。

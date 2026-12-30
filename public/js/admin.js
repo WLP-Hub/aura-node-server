@@ -128,15 +128,15 @@
     });
   }
 
-  // 7 大合并重组一级模块（每个分组下包含清晰的子模块标签）
+  // 7 大合并重组左侧分组导航
   const NAV_GROUPS = [
-    { id: 'dashboard', label: '📊 概览与大屏', items: [['overview', '概览与监控'], ['stats', '统计大屏']] },
-    { id: 'content', label: '📝 内容创作', items: [['posts', '文章'], ['taxonomy', '分类/专栏'], ['comments', '评论/友链'], ['uploads', '媒体库'], ['projects', '关于/项目'], ['cms', '单页/短链/书签']] },
-    { id: 'infra', label: '🏰 堡垒与容器', items: [['bastion', '堡垒机 (WebSSH)'], ['containers', 'Docker 容器']] },
-    { id: 'observe', label: '📡 拨测与日志', items: [['uptime', '服务拨测'], ['logs', '访问/审计/告警']] },
-    { id: 'ai', label: '🤖 AI 智能中心', items: [['ai', 'AIOps 终端与日报']] },
-    { id: 'secbackup', label: '🛡 安全与备份', items: [['audit', '安全/死链/SEO 体检'], ['backups', '备份/恢复/S3'], ['deploygen', '部署配置生成']] },
-    { id: 'settings', label: '⚙️ 系统设置', items: [['settings', '全站可视化设置']] },
+    { id: 'dashboard', label: '概览与大屏', icon: '📊', items: [['overview', '概览与监控'], ['stats', '统计大屏'], ['grafana', 'Grafana 监控大屏']] },
+    { id: 'content', label: '内容创作', icon: '📝', items: [['posts', '文章管理'], ['taxonomy', '分类与专栏'], ['comments', '评论与友链'], ['uploads', '媒体库'], ['projects', '关于与项目'], ['cms', '单页/短链/书签']] },
+    { id: 'infra', label: '堡垒与容器', icon: '🏰', items: [['bastion', '堡垒机 (WebSSH)'], ['containers', 'Docker 容器']] },
+    { id: 'observe', label: '拨测与日志', icon: '📡', items: [['uptime', '服务拨测'], ['logs', '访问/审计/告警']] },
+    { id: 'ai', label: 'AI 智能中心', icon: '🤖', items: [['ai', 'AIOps 终端与日报']] },
+    { id: 'secbackup', label: '安全与备份', icon: '🛡', items: [['audit', '安全/死链/SEO'], ['backups', '备份/恢复/S3'], ['deploygen', '部署配置生成']] },
+    { id: 'settings', label: '系统设置', icon: '⚙️', items: [['settings', '全站可视化设置']] },
   ];
 
   function findGroupForTab(tabId) {
@@ -145,32 +145,79 @@
 
   function renderShell() {
     root.style.textAlign = 'left';
-    root.innerHTML = `
-      <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;margin-bottom:14px;padding-bottom:12px;border-bottom:1px solid var(--border, rgba(148,163,184,.25));">
-        <div style="display:flex;align-items:center;gap:10px;">
-          <img src="/logo-mark.svg" alt="logo" class="brand-logo-fx" style="width:28px;height:28px;" />
-          <strong>AURA NODE 控制台</strong>
-          <span class="badge small">👤 ${esc(state.user?.username || 'admin')}</span>
-        </div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          <a href="/" class="btn small">查看前台</a>
-          <button type="button" class="btn small" id="btn-2fa">🔐 2FA 安全</button>
-          <button type="button" class="btn small" id="btn-chg-pwd">修改密码</button>
-          <button type="button" class="btn small" id="btn-logout">退出登录</button>
-        </div>
-      </div>
-      <div id="admin-tabs" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;">
-        ${NAV_GROUPS.map((g) => `<button type="button" class="btn small" data-group="${g.id}">${g.label}</button>`).join('')}
-      </div>
-      <div id="admin-subtabs" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:16px;padding:8px 10px;border-radius:10px;background:rgba(148,163,184,.08);"></div>
-      <div id="admin-body">加载中…</div>`;
+    // 放宽管理后台容器宽度并去除外层多余 padding，打造现代 SaaS 控制台观感
+    root.className = 'admin-root-shell';
+    const mainWrap = root.closest('main.container');
+    if (mainWrap) mainWrap.classList.add('admin-container-wide');
 
-    root.querySelectorAll('[data-group]').forEach((btn) => {
+    root.innerHTML = `
+      <div class="admin-layout" id="admin-layout">
+        <aside class="admin-sidebar" id="admin-sidebar">
+          <div class="admin-side-brand">
+            <img src="/logo-mark.svg" alt="logo" class="brand-logo-fx" style="width:30px;height:30px;" />
+            <div style="min-width:0;">
+              <div style="font-weight:800;font-size:14.5px;letter-spacing:.02em;line-height:1.2;">AURA <span class="grad-text">NODE</span></div>
+              <div class="muted" style="font-size:11px;">管理控制台 · V3.0</div>
+            </div>
+          </div>
+          <nav class="admin-side-nav" aria-label="后台导航">
+            ${NAV_GROUPS.map((g) => `
+              <div class="admin-nav-group">
+                <div class="admin-nav-group-title">${g.icon} ${esc(g.label)}</div>
+                ${g.items.map(([id, lbl]) => `
+                  <button type="button" class="admin-nav-item" data-subtab="${id}">
+                    <span class="admin-nav-dot"></span>
+                    <span>${esc(lbl)}</span>
+                  </button>`).join('')}
+              </div>`).join('')}
+          </nav>
+          <div class="admin-side-footer">
+            <div class="admin-user-pill">
+              <span class="admin-avatar">${esc(String(state.user?.username || 'A').slice(0, 1).toUpperCase())}</span>
+              <div style="min-width:0;flex:1;">
+                <div style="font-weight:600;font-size:13px;line-height:1.2;">${esc(state.user?.username || 'admin')}</div>
+                <div class="muted" style="font-size:11px;">${esc(state.user?.role || '管理员')}</div>
+              </div>
+            </div>
+            <div class="admin-side-actions">
+              <a href="/" class="btn small" title="查看前台">前台</a>
+              <button type="button" class="btn small" id="btn-2fa" title="2FA 安全">2FA</button>
+              <button type="button" class="btn small" id="btn-chg-pwd" title="修改密码">改密</button>
+              <button type="button" class="btn small" id="btn-logout" style="color:#ef4444;" title="退出登录">退出</button>
+            </div>
+          </div>
+        </aside>
+        <div class="admin-main">
+          <header class="admin-topbar">
+            <div style="display:flex;align-items:center;gap:10px;min-width:0;">
+              <button type="button" class="btn small admin-mobile-toggle" id="btn-side-toggle" aria-label="展开导航">☰</button>
+              <div id="admin-breadcrumb" class="admin-breadcrumb">概览与大屏 / 概览与监控</div>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;">
+              <button type="button" class="btn small" id="btn-admin-refresh">↻ 刷新</button>
+              <a href="/" class="btn small" target="_blank">打开前台 ↗</a>
+            </div>
+          </header>
+          <div id="admin-body" class="admin-body">加载中…</div>
+        </div>
+      </div>
+      <div class="admin-side-mask" id="admin-side-mask"></div>`;
+
+    const layout = document.getElementById('admin-layout');
+    const toggleBtn = document.getElementById('btn-side-toggle');
+    const mask = document.getElementById('admin-side-mask');
+    const closeDrawer = () => layout.classList.remove('side-open');
+    if (toggleBtn) toggleBtn.onclick = () => layout.classList.toggle('side-open');
+    if (mask) mask.onclick = closeDrawer;
+
+    root.querySelectorAll('.admin-nav-item[data-subtab]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const g = NAV_GROUPS.find((x) => x.id === btn.dataset.group);
-        if (g && g.items.length) switchTab(g.items[0][0]);
+        closeDrawer();
+        switchTab(btn.dataset.subtab);
       });
     });
+    const refBtn = document.getElementById('btn-admin-refresh');
+    if (refBtn) refBtn.onclick = () => switchTab(state.tab || 'overview');
     document.getElementById('btn-logout').addEventListener('click', async () => {
       await api('/api/auth/logout', { method: 'POST' });
       state.user = null;
@@ -218,26 +265,20 @@
   async function switchTab(tab) {
     state.tab = tab;
     const grp = findGroupForTab(tab);
-    root.querySelectorAll('[data-group]').forEach((b) => {
-      b.classList.toggle('btn-primary', b.dataset.group === grp.id);
+    const activeItem = grp.items.find(([id]) => id === tab);
+    root.querySelectorAll('.admin-nav-item[data-subtab]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.subtab === tab);
     });
-    const subWrap = document.getElementById('admin-subtabs');
-    if (subWrap) {
-      if (grp.items.length <= 1) {
-        subWrap.style.display = 'none';
-      } else {
-        subWrap.style.display = 'flex';
-        subWrap.innerHTML = grp.items.map(([id, lbl]) => `<button type="button" class="btn small ${id === tab ? 'btn-primary' : ''}" data-subtab="${id}">${lbl}</button>`).join('');
-        subWrap.querySelectorAll('[data-subtab]').forEach((sb) => {
-          sb.addEventListener('click', () => switchTab(sb.dataset.subtab));
-        });
-      }
+    const bc = document.getElementById('admin-breadcrumb');
+    if (bc) {
+      bc.innerHTML = `<span class="muted">${grp.icon} ${esc(grp.label)}</span> <span class="muted" style="margin:0 4px;">/</span> <strong>${esc(activeItem ? activeItem[1] : tab)}</strong>`;
     }
     const body = document.getElementById('admin-body');
     body.innerHTML = '<p class="muted">加载中…</p>';
     try {
       if (tab === 'overview') await renderOverview(body);
       else if (tab === 'stats') await renderStats(body);
+      else if (tab === 'grafana') await renderGrafanaDashboard(body);
       else if (tab === 'containers') await renderContainers(body);
       else if (tab === 'uptime') await renderUptimeAndHosts(body);
       else if (tab === 'bastion') await renderBastion(body);
@@ -292,6 +333,55 @@
     } catch (err) {
       document.getElementById('aim-out').innerHTML = `<p style="color:var(--danger);">AI 分析失败：${esc(err.message)}</p>`;
     }
+  }
+
+  async function renderGrafanaDashboard(el) {
+    const host = location.hostname || '127.0.0.1';
+    const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+    let gfTheme = isDark ? 'dark' : 'light';
+    let gfRange = '6h';
+    const dashBase = `http://${host}:3001/d/aura-node-overview/af15993`;
+    const promUrl = `http://${host}:9090`;
+    const cadUrl = `http://${host}:8081`;
+    const buildSrc = () => `${dashBase}?orgId=1&kiosk&theme=${gfTheme}&from=now-${gfRange}&to=now&refresh=30s`;
+
+    el.innerHTML = `
+      <div class="card" style="padding:14px;margin-bottom:12px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <strong style="font-size:15px;">📈 统一监控大屏（Grafana + Prometheus + 容器）</strong>
+            <span class="badge small" style="background:rgba(16,185,129,.15);color:#10b981;">实时 30s 自动刷新</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <select id="gf-range" style="width:auto;padding:4px 8px;font-size:12px;">
+              <option value="1h">最近 1 小时</option>
+              <option value="6h" selected>最近 6 小时</option>
+              <option value="24h">最近 24 小时</option>
+              <option value="7d">最近 7 天</option>
+            </select>
+            <button type="button" class="btn small" id="gf-theme-btn">${gfTheme === 'dark' ? '☀️ 浅色' : '🌙 深色'}</button>
+            <button type="button" class="btn small btn-primary" id="gf-reload-btn">↻ 刷新大屏</button>
+            <a class="btn small" href="${dashBase}" target="_blank" rel="noopener">Grafana ↗</a>
+            <a class="btn small" href="${promUrl}" target="_blank" rel="noopener">Prometheus ↗</a>
+            <a class="btn small" href="${cadUrl}" target="_blank" rel="noopener">容器监控 ↗</a>
+          </div>
+        </div>
+      </div>
+      <div class="card" style="padding:0;overflow:hidden;border-radius:16px;">
+        <iframe id="gf-iframe" src="${buildSrc()}" title="Grafana 监控大屏" style="width:100%;height:calc(100vh - 235px);min-height:620px;border:0;display:block;background:#fff;"></iframe>
+      </div>
+      <div class="muted small" style="margin-top:8px;">
+        提示：若大屏显示拒绝连接或登录框，请确认监控栈已开启 <code>GF_SECURITY_ALLOW_EMBEDDING=true</code> 与匿名只读访问（<code>GF_AUTH_ANONYMOUS_ENABLED=true</code>）。
+      </div>`;
+
+    const iframe = document.getElementById('gf-iframe');
+    document.getElementById('gf-range').onchange = (e) => { gfRange = e.target.value; iframe.src = buildSrc(); };
+    document.getElementById('gf-theme-btn').onclick = (e) => {
+      gfTheme = gfTheme === 'dark' ? 'light' : 'dark';
+      e.target.textContent = gfTheme === 'dark' ? '☀️ 浅色' : '🌙 深色';
+      iframe.src = buildSrc();
+    };
+    document.getElementById('gf-reload-btn').onclick = () => { iframe.src = buildSrc(); };
   }
 
   async function renderOverview(el) {
