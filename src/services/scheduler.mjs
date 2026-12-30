@@ -185,6 +185,23 @@ async function tick() {
       }
     } catch {}
 
+    // 1.9 回收站 30 天自动彻底清理（每天 3 点时段执行）
+    if (hour === 3) {
+      try {
+        const db = getDB();
+        const cutoff = new Date(Date.now() - 30 * 86400000).toISOString();
+        const oldTrash = db.prepare("SELECT id FROM posts WHERE deleted_at IS NOT NULL AND deleted_at != '' AND deleted_at < ?").all(cutoff);
+        if (oldTrash.length) {
+          const ids = oldTrash.map((r) => r.id);
+          const ph = ids.map(() => '?').join(',');
+          db.prepare(`DELETE FROM post_tags WHERE post_id IN (${ph})`).run(...ids);
+          db.prepare(`DELETE FROM comments WHERE post_id IN (${ph})`).run(...ids);
+          db.prepare(`DELETE FROM posts WHERE id IN (${ph})`).run(...ids);
+          recordAuditLog({ operator: 'scheduler', module: 'trash', action: 'auto_purge_30d', detail: { purged: ids.length } });
+        }
+      } catch {}
+    }
+
     // 2. AI 每日定时巡检日报
     if (settings['ops.reportEnabled'] === 'true') {
       const targetHour = Math.max(0, Math.min(23, Number(settings['ops.reportHour']) || 9));

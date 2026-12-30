@@ -122,3 +122,17 @@
 - **菜单归位与工具箱扩充（27 合 1）**：
   - 将原 `AI 智能中心` 下的 V2.9/V3.0 折叠按钮彻底拆解为左侧边栏一级子项：`堡垒与容器`（新增 `Cron 定时任务`、`Compose 模板库`）、`拨测与日志`（新增 `SSL 证书监控`、`告警静默窗口`）、`安全与备份`（新增 `API Keys 与会话`、`RBAC 与邀请码`）。
   - 将原后台 `部署配置生成` 迁入前台 `/tools/` SRE 运维工具箱，并新增 **`kubectl 排障命令生成器`** 与 **`UFW / firewalld 防火墙规则生成`**。
+
+## 六、V3.1.0 工程打磨版与 AI 对话 WebUI
+
+- **AI 对话 WebUI**（`AI 智能中心 → AI 对话 WebUI`）：类 ChatGPT/OpenWebUI 双栏架构，左侧支持多会话本地持久化（新建 / 切换 / 删除），右侧支持 Markdown 渲染、代码块复制、工具调用轨迹标签、一键确认 `Action Card`、多行输入框（`Enter` 发送、`Shift + Enter` 换行）与今日 Token 用量实时徽章。
+- **性能与缓存**：
+  - 原生 `node:zlib` **`gzip` 响应压缩**（HTML > 1 KB 自动压缩并带 `Vary: Accept-Encoding`）。
+  - HTML 响应默认 `Cache-Control: no-cache`，彻底告别旧脚本引用缓存残留。
+  - `GET /api/admin/containers` 增加 **5 秒内存短缓存**（响应头 `X-Aura-Cache: HIT/MISS`）。
+  - 补充 SQLite 复合索引：`idx_ai_token_date_feat`、`idx_access_date_status`、`idx_posts_series_status`。
+  - `monitor.mjs` 流量统计默认过滤 `/api/health`、`/metrics`、`/api/zabbix` 探活噪音。
+- **稳定性与测试**：
+  - 堡垒机 WebSSH 每次执行命令自动持久化写入 **`bastion_recordings`** 录像表。
+  - 调度器新增 **回收站 30 天自动彻底清理** 任务。
+  - 新增零依赖 **`npm test`**（`tests/smoke.test.mjs`，使用内置 `node:test` + `node:assert`）。

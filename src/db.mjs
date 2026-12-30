@@ -310,6 +310,9 @@ export function initDB() {
       created_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_ai_token_date ON ai_token_usage(date_key, id);
+    CREATE INDEX IF NOT EXISTS idx_ai_token_date_feat ON ai_token_usage(date_key, feature);
+    CREATE INDEX IF NOT EXISTS idx_access_date_status ON access_logs(date_key, status);
+    CREATE INDEX IF NOT EXISTS idx_posts_series_status ON posts(status, series_id, series_order);
 
     CREATE TABLE IF NOT EXISTS alert_rules (
       id INTEGER PRIMARY KEY AUTOINCREMENT,

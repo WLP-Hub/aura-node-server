@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import zlib from 'node:zlib';
 import { execFile } from 'node:child_process';
 import { CONFIG, ensureDirectories, localDateKey, localISO } from './config.mjs';
 import {
@@ -114,14 +115,32 @@ function sendJson(res, status, data, extraHeaders = {}) {
   return Buffer.byteLength(body);
 }
 
-/** 发送 HTML 响应 */
+/** 轻量容器状态内存缓存（5 秒 TTL，避免频繁拉取 Docker 造成 >2s 慢请求） */
+let containerCache = { ts: 0, data: null, ok: false };
+
+/** 发送 HTML 响应（自动附带 no-cache，杜绝旧版脚本引用残留） */
 function sendHtml(res, status, html, extraHeaders = {}) {
+  const buf = Buffer.from(String(html), 'utf-8');
+  const acceptGzip = /\bgzip\b/i.test(String(res.req?.headers?.['accept-encoding'] || ''));
+  if (acceptGzip && buf.length > 1024) {
+    const gz = zlib.gzipSync(buf, { level: 6 });
+    res.writeHead(status, {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'no-cache',
+      'Content-Encoding': 'gzip',
+      'Vary': 'Accept-Encoding',
+      ...extraHeaders,
+    });
+    res.end(gz);
+    return gz.length;
+  }
   res.writeHead(status, {
     'Content-Type': 'text/html; charset=utf-8',
+    'Cache-Control': 'no-cache',
     ...extraHeaders,
   });
-  res.end(html);
-  return Buffer.byteLength(html);
+  res.end(buf);
+  return buf.length;
 }
 
 /** 发送纯文本 / XML / CSV */
@@ -1333,10 +1352,16 @@ async function handleRequest(req, res) {
       const containerBase = () => `http://${(process.env.MONITOR_HOST || 'host.docker.internal').trim()}:8081`;
       const containerToken = () => (process.env.CONTAINER_ADMIN_TOKEN || 'aura-container-admin-local').trim();
       if (method === 'GET' && pathname === '/api/admin/containers') {
+        const forceFresh = parsedUrl.searchParams.get('fresh') === '1';
+        if (!forceFresh && containerCache.data && Date.now() - containerCache.ts < 5000) {
+          bytesSent = sendJson(res, containerCache.ok ? 200 : 502, containerCache.data, { 'X-Aura-Cache': 'HIT' });
+          return finishLog();
+        }
         try {
           const r = await fetch(`${containerBase()}/api/containers`, { signal: AbortSignal.timeout(6000) });
           const data = await r.json();
-          bytesSent = sendJson(res, r.ok ? 200 : 502, data);
+          containerCache = { ts: Date.now(), data, ok: r.ok };
+          bytesSent = sendJson(res, r.ok ? 200 : 502, data, { 'X-Aura-Cache': 'MISS' });
         } catch (err) {
           bytesSent = sendJson(res, 502, { error: '容器监控服务 (8081) 未启动或不可达', detail: err.message });
         }
@@ -1793,6 +1818,17 @@ async function handleRequest(req, res) {
           });
         });
         const latencyMs = Date.now() - t0;
+        try {
+          db.prepare('INSERT INTO bastion_recordings (host_id, host_label, operator, command, output, exit_code, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(
+            body.hostId ? Number(body.hostId) : null,
+            `${sshUser}@${hostIp}:${hostPort}`,
+            user.username,
+            cmd,
+            String(execOut.output || '').slice(0, 8000),
+            Number(execOut.exitCode ?? (execOut.ok ? 0 : 1)),
+            localISO()
+          );
+        } catch {}
         recordAuditLog({
           operator: user.username,
           module: 'bastion',

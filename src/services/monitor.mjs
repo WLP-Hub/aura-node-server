@@ -57,7 +57,7 @@ export function getSystemStatus() {
         COALESCE(SUM(CASE WHEN status >= 500 THEN 1 ELSE 0 END), 0) AS err5xx,
         COALESCE(SUM(CASE WHEN status >= 400 AND status < 500 THEN 1 ELSE 0 END), 0) AS err4xx
       FROM access_logs
-      WHERE date_key = ?
+      WHERE date_key = ? AND path NOT IN ('/api/health', '/metrics', '/api/zabbix')
     `)
     .get(today);
 
@@ -83,7 +83,8 @@ export function getSystemStatus() {
     .prepare(`
       SELECT url, COUNT(*) AS hits, ROUND(AVG(latency_ms), 1) AS avg_ms
       FROM access_logs
-      WHERE date_key = ? AND url NOT LIKE '/css/%' AND url NOT LIKE '/js/%' AND url NOT LIKE '/favicon%'
+      WHERE date_key = ? AND path NOT IN ('/api/health', '/metrics', '/api/zabbix')
+        AND url NOT LIKE '/css/%' AND url NOT LIKE '/js/%' AND url NOT LIKE '/favicon%'
       GROUP BY url
       ORDER BY hits DESC
       LIMIT 8
@@ -95,7 +96,7 @@ export function getSystemStatus() {
       SELECT ip, COUNT(*) AS hits,
         SUM(CASE WHEN status >= 400 THEN 1 ELSE 0 END) AS errors
       FROM access_logs
-      WHERE date_key = ?
+      WHERE date_key = ? AND path NOT IN ('/api/health', '/metrics', '/api/zabbix')
       GROUP BY ip
       ORDER BY hits DESC
       LIMIT 8

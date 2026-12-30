@@ -134,7 +134,7 @@
     { id: 'content', label: '内容创作', icon: '📝', items: [['posts', '文章管理'], ['taxonomy', '分类与专栏'], ['comments', '评论与友链'], ['uploads', '媒体库'], ['projects', '关于与项目'], ['cms', '单页/短链/书签']] },
     { id: 'infra', label: '堡垒与容器', icon: '🏰', items: [['bastion', '堡垒机 (WebSSH)'], ['containers', 'Docker 容器'], ['cron', 'Cron 定时任务'], ['compose', 'Compose 模板库']] },
     { id: 'observe', label: '拨测与日志', icon: '📡', items: [['uptime', '服务拨测'], ['logs', '访问/审计/告警'], ['ssl', 'SSL 证书监控'], ['silence', '告警静默窗口']] },
-    { id: 'ai', label: 'AI 智能中心', icon: '🤖', items: [['ai', 'AIOps 终端与日报']] },
+    { id: 'ai', label: 'AI 智能中心', icon: '🤖', items: [['ai', 'AIOps 终端与日报'], ['aichat', 'AI 对话 WebUI']] },
     { id: 'secbackup', label: '安全与备份', icon: '🛡', items: [['audit', '安全/死链/SEO'], ['backups', '备份/恢复/S3'], ['apikeys', 'API Keys 与会话'], ['rbac', 'RBAC 与邀请码']] },
     { id: 'settings', label: '系统设置', icon: '⚙️', items: [['settings', '全站可视化设置']] },
   ];
@@ -316,6 +316,7 @@
       else if (tab === 'cms') await renderCMS(body);
       else if (tab === 'uploads') await renderUploads(body);
       else if (tab === 'ai') await renderAI(body);
+      else if (tab === 'aichat') await renderAiChatWebUi(body);
       else if (tab === 'logs') await renderLogs(body);
       else if (tab === 'audit') await renderAudit(body);
       else if (tab === 'deploygen') await renderDeployGen(body);
@@ -2619,6 +2620,201 @@
     el.querySelectorAll('[data-copy-url]').forEach((b) => {
       b.onclick = () => window.auraCopy(b.dataset.copyUrl, '已复制 URL ✓');
     });
+  }
+
+  /**
+   * 独立 AI 对话 WebUI（类 ChatGPT / OpenWebUI 双栏架构，多会话 localStorage 持久化）
+   * - 左侧：会话列表（新建 / 切换 / 删除）
+   * - 右侧：Markdown 渲染对话流 + 工具轨迹 + 一键确认 Action Card + 多行输入框（Enter 发送 / Shift+Enter 换行）
+   */
+  async function renderAiChatWebUi(el) {
+    const STORE_KEY = 'aura_ai_webui_sessions_v1';
+    const loadSessions = () => {
+      try {
+        const arr = JSON.parse(localStorage.getItem(STORE_KEY) || '[]');
+        if (Array.isArray(arr) && arr.length) return arr;
+      } catch {}
+      return [{ id: `s-${Date.now()}`, title: '新对话', updatedAt: new Date().toISOString(), messages: [] }];
+    };
+    const saveSessions = (arr) => {
+      try { localStorage.setItem(STORE_KEY, JSON.stringify(arr.slice(0, 30))); } catch {}
+    };
+
+    const [info, usage] = await Promise.all([
+      api('/api/admin/ai/presets'),
+      api('/api/admin/ai/usage'),
+    ]);
+    let sessions = loadSessions();
+    let activeId = state.aiWebUiSessionId && sessions.some((s) => s.id === state.aiWebUiSessionId)
+      ? state.aiWebUiSessionId
+      : sessions[0].id;
+    state.aiWebUiSessionId = activeId;
+
+    const getCur = () => sessions.find((s) => s.id === activeId) || sessions[0];
+    const quickChips = [
+      '全面巡检当前网站健康状况',
+      '看看今天有没有报错、慢请求或异常 IP',
+      '查看所有 Docker 容器运行状态',
+      '做一次安全审计评分',
+      '检测 SEO 问题',
+    ];
+
+    const renderView = () => {
+      const cur = getCur();
+      const msgs = cur.messages || [];
+      el.innerHTML = `
+        <div class="ai-webui">
+          <aside class="card ai-webui-side">
+            <button type="button" class="btn btn-primary small" id="aiw-new" style="width:100%;">+ 新建对话</button>
+            <div class="ai-webui-list">
+              ${sessions.map((s) => `
+                <div class="ai-webui-sess ${s.id === activeId ? 'active' : ''}" data-sid="${esc(s.id)}">
+                  <div class="ai-webui-sess-title">${esc(s.title || '新对话')}</div>
+                  <button type="button" class="ai-webui-del" data-del-sid="${esc(s.id)}" title="删除对话">×</button>
+                </div>`).join('')}
+            </div>
+          </aside>
+          <section class="card ai-webui-main">
+            <header class="ai-webui-head">
+              <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+                <strong style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">💬 ${esc(cur.title || '新对话')}</strong>
+                <span class="badge small">${info.live ? '🟢 在线 LLM' : '⚡ 离线规则引擎 v2'}</span>
+              </div>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <span class="muted small mono">今日 ${Number(usage.used || 0).toLocaleString()} / ${usage.limit > 0 ? `${Number(usage.limit).toLocaleString()} tokens` : '不限'}</span>
+                <button type="button" class="btn small" id="aiw-clear">清空消息</button>
+              </div>
+            </header>
+            <div class="ai-webui-feed" id="aiw-feed">
+              ${msgs.length
+                ? msgs.map((m, idx) => `
+                  <div class="ai-msg-bubble ${m.role === 'user' ? 'is-user' : 'is-ai'}">
+                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;gap:8px;">
+                      <strong>${m.role === 'user' ? '我' : 'AURA AI'}</strong>
+                      <div style="display:flex;gap:6px;align-items:center;">
+                        ${m.model ? `<span class="badge small">${esc(m.model)}</span>` : ''}
+                        <button type="button" class="btn small aiw-copy" data-midx="${idx}" style="min-height:22px;padding:0 8px;font-size:11px;">复制</button>
+                      </div>
+                    </div>
+                    ${(m.toolTraces && m.toolTraces.length) ? `<div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:6px;">${m.toolTraces.map((t) => `<span class="badge small">${t.ok ? '✓' : '✕'} ${esc(t.summary || t.tool)}</span>`).join('')}</div>` : ''}
+                    <div class="md-render prose">${window.auraRenderMd ? window.auraRenderMd(m.content) : esc(m.content)}</div>
+                    ${(m.actionCards && m.actionCards.length) ? `<div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap;">${m.actionCards.map((c, cIdx) => `<button type="button" class="btn btn-primary small aiw-act" data-midx="${idx}" data-cidx="${cIdx}">⚡ ${esc(c.label)}</button>`).join('')}</div>` : ''}
+                  </div>`).join('')
+                : `<div class="muted small" style="margin:auto;text-align:center;max-width:460px;">
+                    <div style="font-size:28px;margin-bottom:8px;">🤖</div>
+                    <strong style="display:block;font-size:15px;color:var(--fg);margin-bottom:6px;">欢迎使用 AURA AI 对话工作台</strong>
+                    <p style="margin:0 0 12px;">支持多会话本地持久化、Markdown 渲染、自动调用 19 个运维工具与一键执行卡片。试试点击下方快捷提问：</p>
+                    <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:center;">
+                      ${quickChips.map((q) => `<button type="button" class="btn small aiw-chip" data-q="${esc(q)}">${esc(q)}</button>`).join('')}
+                    </div>
+                  </div>`}
+            </div>
+            <footer class="ai-webui-composer">
+              <textarea id="aiw-input" rows="2" placeholder="输入问题或运维指令（Enter 发送，Shift + Enter 换行）…"></textarea>
+              <button type="button" class="btn btn-primary" id="aiw-send" style="height:48px;padding:0 20px;">发送</button>
+            </footer>
+          </section>
+        </div>`;
+
+      const feed = document.getElementById('aiw-feed');
+      if (window.auraScrollBottom) window.auraScrollBottom(feed);
+
+      document.getElementById('aiw-new').onclick = () => {
+        const ns = { id: `s-${Date.now()}`, title: '新对话', updatedAt: new Date().toISOString(), messages: [] };
+        sessions.unshift(ns);
+        activeId = ns.id;
+        state.aiWebUiSessionId = activeId;
+        saveSessions(sessions);
+        renderView();
+      };
+      el.querySelectorAll('.ai-webui-sess').forEach((row) => {
+        row.onclick = (e) => {
+          if (e.target.matches('[data-del-sid]')) return;
+          activeId = row.dataset.sid;
+          state.aiWebUiSessionId = activeId;
+          renderView();
+        };
+      });
+      el.querySelectorAll('[data-del-sid]').forEach((db) => {
+        db.onclick = (e) => {
+          e.stopPropagation();
+          sessions = sessions.filter((s) => s.id !== db.dataset.delSid);
+          if (!sessions.length) sessions = [{ id: `s-${Date.now()}`, title: '新对话', updatedAt: new Date().toISOString(), messages: [] }];
+          if (!sessions.some((s) => s.id === activeId)) activeId = sessions[0].id;
+          state.aiWebUiSessionId = activeId;
+          saveSessions(sessions);
+          renderView();
+        };
+      });
+      document.getElementById('aiw-clear').onclick = () => {
+        getCur().messages = [];
+        saveSessions(sessions);
+        renderView();
+      };
+      el.querySelectorAll('.aiw-copy').forEach((cb) => {
+        cb.onclick = () => {
+          const m = getCur().messages[Number(cb.dataset.midx)];
+          if (m) window.auraCopy(m.content, '已复制消息 ✓');
+        };
+      });
+      el.querySelectorAll('.aiw-act').forEach((ab) => {
+        ab.onclick = async () => {
+          const m = getCur().messages[Number(ab.dataset.midx)];
+          const card = m?.actionCards?.[Number(ab.dataset.cidx)];
+          if (!card || !confirm(`确认执行「${card.label}」？`)) return;
+          try {
+            const r = await api('/api/admin/ai/action', { method: 'POST', body: JSON.stringify({ action: card.action, args: card.args || {}, confirmed: true }) });
+            toast(r.message || '执行成功 ✓', 'ok');
+            getCur().messages.push({ role: 'assistant', content: `✅ 已执行：**${card.label}**\n${r.message || ''}` });
+            saveSessions(sessions);
+            renderView();
+          } catch (err) {
+            toast(`执行失败：${err.message}`, 'err');
+          }
+        };
+      });
+
+      const doSend = async (presetText) => {
+        const inp = document.getElementById('aiw-input');
+        const sendBtn = document.getElementById('aiw-send');
+        const text = String(presetText || inp.value || '').trim();
+        if (!text) return;
+        const s = getCur();
+        if (!s.messages.length) s.title = text.slice(0, 18);
+        s.messages.push({ role: 'user', content: text });
+        s.updatedAt = new Date().toISOString();
+        saveSessions(sessions);
+        inp.value = '';
+        sendBtn.disabled = true;
+        sendBtn.textContent = '思考中…';
+        try {
+          const res = await api('/api/admin/ai/chat', {
+            method: 'POST',
+            body: JSON.stringify({
+              message: text,
+              history: s.messages.slice(-10).map((m) => ({ role: m.role, content: m.content })),
+            }),
+          });
+          s.messages.push({
+            role: 'assistant',
+            content: res.reply,
+            model: res.model,
+            toolTraces: res.toolTraces || [],
+            actionCards: res.actionCards || [],
+          });
+        } catch (err) {
+          s.messages.push({ role: 'assistant', content: `❌ 请求失败：${err.message}` });
+        }
+        saveSessions(sessions);
+        renderView();
+      };
+      document.getElementById('aiw-send').onclick = () => doSend();
+      document.getElementById('aiw-input').onkeydown = (e) => {
+        if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); doSend(); }
+      };
+      el.querySelectorAll('.aiw-chip').forEach((ch) => { ch.onclick = () => doSend(ch.dataset.q); });
+    };
+    renderView();
   }
 
   async function renderAI(el) {
