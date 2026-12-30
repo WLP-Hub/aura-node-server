@@ -1282,9 +1282,9 @@
               <th style="width:32px;"><input type="checkbox" id="pf-check-all" title="全选当前筛选结果" /></th>
               <th>标题</th>
               <th>分类 / 专栏</th>
-              <th style="white-space:nowrap;">状态</th>
-              <th style="white-space:nowrap;">阅读 / 点赞</th>
-              <th style="white-space:nowrap;">操作</th>
+              <th style="padding:10px 14px;white-space:nowrap;">状态</th>
+              <th style="padding:10px 14px;white-space:nowrap;">阅读 / 点赞</th>
+              <th style="padding:10px 14px;white-space:nowrap;">操作</th>
             </tr>
           </thead>
           <tbody id="pf-tbody"></tbody>
@@ -1330,15 +1330,17 @@
             <div>${esc(p.category_name || '-')}</div>
             ${p.series_name ? `<div class="muted" style="font-size:11px;">📚 ${esc(p.series_name)}${p.series_order ? ` #${p.series_order}` : ''}</div>` : ''}
           </td>
-          <td><span class="badge small" style="${statusBadgeStyle(p.status)}">${statusLabel(p.status)}</span></td>
-          <td class="mono small">${p.views} / ${p.likes}</td>
-          <td style="white-space:nowrap;">
-            <button class="btn small" data-toggle-pub="${p.id}" data-cur="${p.status}">${p.status === 'published' ? '转草稿' : '发布'}</button>
-            <button class="btn small" data-toggle-pin="${p.id}" data-cur="${p.is_pinned ? 1 : 0}" title="置顶切换">${p.is_pinned ? '取消置顶' : '置顶'}</button>
-            <button class="btn small" data-edit="${p.id}">编辑</button>
-            <button class="btn small" data-revs="${p.id}">历史</button>
-            <a class="btn small" href="/api/admin/posts/${p.id}/export">导出</a>
-            <button class="btn small" data-del="${p.id}" style="color:#ef4444;">删除</button>
+          <td style="padding:10px 14px;white-space:nowrap;"><span class="badge small" style="${statusBadgeStyle(p.status)}">${statusLabel(p.status)}</span></td>
+          <td class="mono small" style="padding:10px 14px;white-space:nowrap;">${p.views} / ${p.likes}</td>
+          <td style="padding:10px 14px;white-space:nowrap;">
+            <div style="display:flex;align-items:center;gap:6px;">
+              <button class="btn small" data-toggle-pub="${p.id}" data-cur="${p.status}">${p.status === 'published' ? '转草稿' : '发布'}</button>
+              <button class="btn small" data-toggle-pin="${p.id}" data-cur="${p.is_pinned ? 1 : 0}" title="置顶切换">${p.is_pinned ? '取消置顶' : '置顶'}</button>
+              <button class="btn small" data-edit="${p.id}">编辑</button>
+              <button class="btn small" data-revs="${p.id}">历史</button>
+              <a class="btn small" href="/api/admin/posts/${p.id}/export">导出</a>
+              <button class="btn small" data-del="${p.id}" style="color:#ef4444;">删除</button>
+            </div>
           </td>
         </tr>`).join('') || '<tr><td colspan="6" class="muted" style="padding:18px;text-align:center;">没有匹配的文章</td></tr>';
       if (tip) tip.textContent = `当前显示 ${list.length} / 共 ${posts.length} 篇`;

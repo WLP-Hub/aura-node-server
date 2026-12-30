@@ -1039,3 +1039,14 @@ table th,
 table td .badge {
   white-space: nowrap;
 }
+
+/* 后台表格全局呼吸感间距 */
+#admin-app table th,
+#admin-app table td {
+  padding: 10px 12px;
+  vertical-align: middle;
+}
+#admin-app table th {
+  font-weight: 600;
+  color: var(--muted);
+}
