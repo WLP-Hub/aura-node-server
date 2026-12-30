@@ -2317,6 +2317,16 @@
       clearTimeout(pvTimer);
       pvTimer = setTimeout(refreshPreview, 250);
     });
+    // Ctrl+S / Cmd+S 快捷保存文章
+    const onKeySave = (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        if (!document.getElementById('post-form')) return;
+        e.preventDefault();
+        form.requestSubmit ? form.requestSubmit() : form.dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
+      }
+    };
+    document.addEventListener('keydown', onKeySave);
+    document.getElementById('pe-close').onclick = () => { document.removeEventListener('keydown', onKeySave); wrap.innerHTML = ''; };
     refreshPreview();
 
     wrap.querySelectorAll('[data-md-ins]').forEach((btn) => {

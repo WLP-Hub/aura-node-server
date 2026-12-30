@@ -1,0 +1,19 @@
+# AURA NODE Server — Caddy 自动 HTTPS 反向代理模板
+# 使用方式：把 blog.example.com 换成你的域名后运行：
+#   caddy run --config deploy/Caddyfile
+# 并同时在 .env 中设置：TRUST_PROXY=1  COOKIE_SECURE=1
+
+blog.example.com {
+    encode gzip zstd
+
+    reverse_proxy 127.0.0.1:3000 {
+        header_up X-Real-IP {remote_host}
+        header_up X-Forwarded-For {remote_host}
+        header_up X-Forwarded-Proto {scheme}
+    }
+
+    header {
+        X-Content-Type-Options nosniff
+        Referrer-Policy strict-origin-when-cross-origin
+    }
+}
