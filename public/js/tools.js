@@ -17,10 +17,8 @@
   }
 
   function copyText(text, label) {
-    navigator.clipboard.writeText(String(text || '')).then(
-      () => toast(label || '已复制到剪贴板 ✓', 'ok'),
-      () => toast('复制失败，请手动选中复制', 'err')
-    );
+    if (window.auraCopy) return window.auraCopy(text, label);
+    toast('复制失败，请手动选中复制', 'err');
   }
 
   function downloadFile(filename, content) {

@@ -51,3 +51,4 @@
 4. **AWS SigV4 远程上传（`src/services/s3.mjs`）**：手动构建 Canonical Request、String to Sign 与四级派生签名密钥，零 SDK 体积兼容 S3 / OSS / COS / R2 / MinIO。
 5. **一致性热备份与安全恢复**：通过 SQLite `VACUUM INTO` 在线快照避免锁表；恢复前强制生成 `pre-restore-*.db` 备份并清理 `-wal`/`-shm` 后原子替换。
 6. **路径防穿越（`safeJoin`）**：所有静态资源、上传图片、备份下载与孤儿清理操作均经 `path.resolve` 前缀断言。
+7. **HTTP 局域网兼容复制（`window.auraCopy`）**：在 `https`/`localhost` 优先使用 `navigator.clipboard`，在 `http://<IP>` 非安全上下文下自动降级为隐藏 `textarea` + `document.execCommand('copy')`，保证全站复制按钮在所有环境可用。

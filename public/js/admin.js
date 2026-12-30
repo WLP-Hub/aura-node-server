@@ -339,7 +339,7 @@
           } else {
             msgBox.innerHTML = `${esc(r.message || r.error)} <code class="mono">${esc(r.command || '')}</code> ${r.command ? `<button type="button" class="btn small" id="btn-copy-moncmd">复制命令</button>` : ''}`;
             const cb = document.getElementById('btn-copy-moncmd');
-            if (cb) cb.onclick = () => navigator.clipboard.writeText(r.command).then(() => toast('已复制启动命令', 'ok'));
+            if (cb) cb.onclick = () => window.auraCopy(r.command, '已复制启动命令 ✓');
           }
         } catch (err) {
           msgBox.textContent = `执行失败：${err.message}`;
@@ -908,7 +908,7 @@
       reader.readAsDataURL(file);
     };
     el.querySelectorAll('[data-copy-url]').forEach((b) => {
-      b.onclick = () => navigator.clipboard.writeText(b.dataset.copyUrl).then(() => toast('已复制 URL', 'ok'));
+      b.onclick = () => window.auraCopy(b.dataset.copyUrl, '已复制 URL ✓');
     });
   }
 
@@ -1234,7 +1234,7 @@
           <pre class="ai-output" style="margin:0;white-space:pre-wrap;">${esc(code)}</pre>
         </div>`).join('');
       document.querySelectorAll('[data-dg-copy]').forEach((b) => {
-        b.onclick = () => navigator.clipboard.writeText(b.dataset.dgCopy).then(() => toast('已复制配置', 'ok'));
+        b.onclick = () => window.auraCopy(b.dataset.dgCopy, '已复制配置 ✓');
       });
     };
     document.getElementById('dg-form').onsubmit = (e) => { e.preventDefault(); run(); };

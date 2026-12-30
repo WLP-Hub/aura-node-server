@@ -45,7 +45,7 @@ export function renderLayout({ title, description = '', settings = {}, activeNav
   <link rel="alternate" type="application/rss+xml" title="${escapeHtml(siteTitle)}" href="/rss.xml" />
   <meta name="theme-color" content="#0b1020" media="(prefers-color-scheme: dark)" />
   <meta name="theme-color" content="#f4f6fb" media="(prefers-color-scheme: light)" />
-  <link rel="stylesheet" href="/css/app.css?v=20261230c" />
+  <link rel="stylesheet" href="/css/app.css?v=20261230e" />
   <style>:root { --brand-indigo: ${escapeHtml(accent)}; }</style>
   <script>
     (function () {
@@ -112,6 +112,33 @@ export function renderLayout({ title, description = '', settings = {}, activeNav
         el.textContent = String(msg);
         wrap.appendChild(el);
         setTimeout(function () { el.remove(); }, 3400);
+      };
+      // 全局兼容复制（支持 HTTPS/localhost 与 HTTP 局域网 IP）
+      window.auraCopy = function (text, okMsg) {
+        var val = String(text == null ? '' : text);
+        function fallback() {
+          try {
+            var ta = document.createElement('textarea');
+            ta.value = val;
+            ta.setAttribute('readonly', '');
+            ta.style.position = 'fixed';
+            ta.style.left = '-9999px';
+            document.body.appendChild(ta);
+            ta.select();
+            var ok = document.execCommand('copy');
+            document.body.removeChild(ta);
+            if (ok) { window.auraToast(okMsg || '已复制到剪贴板 ✓', 'ok'); return true; }
+          } catch (e) {}
+          window.auraToast('复制失败，请手动选中复制', 'err');
+          return false;
+        }
+        if (navigator.clipboard && window.isSecureContext) {
+          return navigator.clipboard.writeText(val).then(function () {
+            window.auraToast(okMsg || '已复制到剪贴板 ✓', 'ok');
+            return true;
+          }).catch(fallback);
+        }
+        return Promise.resolve(fallback());
       };
       var btn = document.getElementById('theme-btn');
       if (btn) {
@@ -198,10 +225,10 @@ export function renderLayout({ title, description = '', settings = {}, activeNav
         var block = target.closest('.code-block');
         var code = block && block.querySelector('code');
         if (!code) return;
-        navigator.clipboard.writeText(code.textContent || '').then(function () {
+        window.auraCopy(code.textContent || '').then(function () {
           target.textContent = '已复制 ✓';
           setTimeout(function () { target.textContent = '复制'; }, 1500);
-        }).catch(function () { window.auraToast('复制失败', 'err'); });
+        });
       });
     })();
   </script>
@@ -756,7 +783,7 @@ export function renderToolsPage({ settings }) {
     settings,
     activeNav: '/tools/',
     bodyHtml,
-    extraScript: '<script src="/js/tools.js?v=20261230c"></script>',
+    extraScript: '<script src="/js/tools.js?v=20261230e"></script>',
   });
 }
 
@@ -940,6 +967,6 @@ export function renderAdminPage({ settings }) {
     settings,
     activeNav: '/admin/',
     bodyHtml,
-    extraScript: '<script src="/js/admin.js?v=20261230d"></script>',
+    extraScript: '<script src="/js/admin.js?v=20261230e"></script>',
   });
 }
