@@ -1,9 +1,9 @@
 {
-  "title": "AURA NODE Server 监控看板",
+  "title": "AURA NODE Server 与容器监控看板",
   "uid": "aura-node-overview",
   "timezone": "Asia/Shanghai",
   "schemaVersion": 39,
-  "version": 1,
+  "version": 2,
   "refresh": "15s",
   "panels": [
     {
@@ -30,13 +30,10 @@
     },
     {
       "id": 4,
-      "title": "已发布文章 / 评论",
+      "title": "运行中容器数 (cAdvisor)",
       "type": "stat",
       "gridPos": { "h": 4, "w": 5, "x": 14, "y": 0 },
-      "targets": [
-        { "expr": "aura_posts_published", "legendFormat": "文章" },
-        { "expr": "aura_comments_total", "legendFormat": "评论" }
-      ]
+      "targets": [{ "expr": "count(container_last_seen{name!=\"\"})", "legendFormat": "容器数" }]
     },
     {
       "id": 5,
@@ -64,20 +61,31 @@
     },
     {
       "id": 8,
-      "title": "SQLite 数据库体积 (Bytes)",
+      "title": "各容器 CPU 使用率 (%) — cAdvisor",
       "type": "timeseries",
       "gridPos": { "h": 8, "w": 12, "x": 0, "y": 12 },
-      "targets": [{ "expr": "aura_db_size_bytes", "legendFormat": "aura.db" }]
+      "targets": [{ "expr": "sum by(name)(rate(container_cpu_usage_seconds_total{name!=\"\"}[1m])) * 100", "legendFormat": "{{name}}" }]
     },
     {
       "id": 9,
-      "title": "累计请求与错误趋势",
+      "title": "各容器内存使用 (Bytes) — cAdvisor",
       "type": "timeseries",
       "gridPos": { "h": 8, "w": 12, "x": 12, "y": 12 },
-      "targets": [
-        { "expr": "aura_requests_total", "legendFormat": "总请求" },
-        { "expr": "aura_errors_total", "legendFormat": "总错误" }
-      ]
+      "targets": [{ "expr": "container_memory_working_set_bytes{name!=\"\"}", "legendFormat": "{{name}}" }]
+    },
+    {
+      "id": 10,
+      "title": "各容器网络接收流量 (B/s) — cAdvisor",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 20 },
+      "targets": [{ "expr": "sum by(name)(rate(container_network_receive_bytes_total{name!=\"\"}[1m]))", "legendFormat": "RX {{name}}" }]
+    },
+    {
+      "id": 11,
+      "title": "宿主机根分区磁盘使用率 (%) — Node Exporter",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 20 },
+      "targets": [{ "expr": "(1 - node_filesystem_avail_bytes{mountpoint=\"/\"} / node_filesystem_size_bytes{mountpoint=\"/\"}) * 100", "legendFormat": "根分区 %" }]
     }
   ]
 }

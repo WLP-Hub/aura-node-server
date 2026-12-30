@@ -310,6 +310,14 @@
             <strong>${mon?.grafana?.up ? '🟢' : '⚪'} Grafana 看板 ↗</strong>
             <div class="muted small" style="margin-top:4px;">${esc(location.hostname)}:3001 · ${mon?.grafana?.up ? '运行中' : '未启动'}</div>
           </a>
+          <a class="card card-hover" style="padding:12px;text-decoration:none;color:inherit;" href="http://${esc(location.hostname)}:8081" target="_blank">
+            <strong>${mon?.cadvisor?.up ? '🟢' : '⚪'} cAdvisor 容器监控 ↗</strong>
+            <div class="muted small" style="margin-top:4px;">${esc(location.hostname)}:8081 · ${mon?.cadvisor?.up ? '运行中' : '未启动'}</div>
+          </a>
+          <a class="card card-hover" style="padding:12px;text-decoration:none;color:inherit;" href="http://${esc(location.hostname)}:9100/metrics" target="_blank">
+            <strong>${mon?.nodeExporter?.up ? '🟢' : '⚪'} Node Exporter 主机 ↗</strong>
+            <div class="muted small" style="margin-top:4px;">${esc(location.hostname)}:9100 · ${mon?.nodeExporter?.up ? '运行中' : '未启动'}</div>
+          </a>
         </div>
         <div id="mon-action-msg" class="small muted" style="margin-top:8px;"></div>
       </div>

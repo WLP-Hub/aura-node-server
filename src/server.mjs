@@ -1078,13 +1078,17 @@ async function handleRequest(req, res) {
             return { up: false, status: 0 };
           }
         };
-        const [prom, graf] = await Promise.all([
+        const [prom, graf, cadv, nodeExp] = await Promise.all([
           probe(probeHost, 9090, '/-/healthy').then((r) => (r.up ? r : probe('127.0.0.1', 9090, '/-/healthy'))),
           probe(probeHost, 3001, '/api/health').then((r) => (r.up ? r : probe('127.0.0.1', 3001, '/api/health'))),
+          probe(probeHost, 8081, '/healthz').then((r) => (r.up ? r : probe('127.0.0.1', 8081, '/healthz'))),
+          probe(probeHost, 9100, '/metrics').then((r) => (r.up ? r : probe('127.0.0.1', 9100, '/metrics'))),
         ]);
         bytesSent = sendJson(res, 200, {
           prometheus: { ...prom, port: 9090 },
           grafana: { ...graf, port: 3001 },
+          cadvisor: { ...cadv, port: 8081 },
+          nodeExporter: { ...nodeExp, port: 9100 },
           zabbix: { up: true, path: '/api/zabbix' },
           metricsPath: '/metrics',
         });

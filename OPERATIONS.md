@@ -36,11 +36,13 @@
 - **`GET /metrics`**：标准 Prometheus 暴露格式，配套 `monitoring/prometheus.yml`、`monitoring/grafana-dashboard.json` 与 `monitoring/docker-compose.monitoring.yml`。
 - **`GET /api/zabbix`**：扁平 JSON 指标端点，配套 `monitoring/zabbix-template.md` 指南供 Zabbix HTTP Agent + JSONPath 采集。
 
-快速拉起 Prometheus + Grafana 监控栈（已放开 `9090` / `3001` 端口监听，可直接通过 `http://<服务器IP>:9090` 与 `:3001` 访问；监控入口已统一收归后台 **「📊 概览 -> 监控运维中心」**，支持探测状态与启动/停止按钮——若运行在隔离容器内会给出可一键复制的宿主机命令）：
+快速拉起 **Prometheus + Grafana + cAdvisor（容器监控）+ Node Exporter（主机监控）** 全套监控栈（已放开 `9090` / `3001` / `8081` / `9100` 端口监听，支持在后台 **「📊 概览 -> 监控运维中心」** 实时查看绿/灰灯并一键跳转）：
 ```bash
 ./ops.sh mon-up
-# Prometheus: http://<服务器IP>:9090
-# Grafana:    http://<服务器IP>:3001 (默认 admin / admin123456)
+# Prometheus:    http://<服务器IP>:9090
+# Grafana:       http://<服务器IP>:3001 (默认 admin / admin123456)
+# cAdvisor 容器: http://<服务器IP>:8081
+# Node Exporter: http://<服务器IP>:9100/metrics
 ```
 
 ## 五、常用运维脚本与命令（`ops.sh`）
