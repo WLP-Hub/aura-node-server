@@ -88,6 +88,7 @@ aura-node-server/
 - 技术架构、Mermaid 架构图、18 张表设计与演进路线：[ARCHITECTURE.md](./ARCHITECTURE.md)
 - 环境变量、全部路由/API 速查与零依赖核心实现细节：[DETAILS.md](./DETAILS.md)
 - Zabbix 模板与触发器配置：[monitoring/zabbix-template.md](./monitoring/zabbix-template.md)
+- Prometheus + Grafana + Zabbix 新手实战教程：[monitoring/TUTORIAL.md](./monitoring/TUTORIAL.md)
 
 ## 新增扩展亮点（v2.0）
 
