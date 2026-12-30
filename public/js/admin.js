@@ -133,6 +133,7 @@
     { id: 'stats', label: '📈 统计大屏' },
     { id: 'containers', label: '🐳 容器管理' },
     { id: 'uptime', label: '📡 拨测/资产' },
+    { id: 'bastion', label: '🧭 跳板机' },
     { id: 'posts', label: '📝 文章' },
     { id: 'taxonomy', label: '🗂 分类/专栏' },
     { id: 'comments', label: '💬 评论/友链' },
@@ -227,6 +228,7 @@
       else if (tab === 'stats') await renderStats(body);
       else if (tab === 'containers') await renderContainers(body);
       else if (tab === 'uptime') await renderUptimeAndHosts(body);
+      else if (tab === 'bastion') await renderBastion(body);
       else if (tab === 'posts') await renderPosts(body);
       else if (tab === 'taxonomy') await renderTaxonomy(body);
       else if (tab === 'comments') await renderCommentsAndLinks(body);
@@ -780,6 +782,112 @@
     };
     el.querySelectorAll('[data-copy-ssh]').forEach((b) => (b.onclick = () => window.auraCopy(b.dataset.copySsh, '已复制 SSH 命令 ✓')));
     el.querySelectorAll('[data-del-host]').forEach((b) => (b.onclick = async () => { await api(`/api/admin/hosts/${b.dataset.delHost}`, { method: 'DELETE' }); switchTab('uptime'); }));
+  }
+
+  async function renderBastion(el) {
+    const { hosts } = await api('/api/admin/hosts');
+    const hostList = hosts || [];
+    const defaultHost = hostList[0] || { name: '本地虚拟机', ip: location.hostname || '10.0.0.112', port: 22, username: 'root' };
+    el.innerHTML = `
+      <div class="card" style="padding:14px;margin-bottom:14px;">
+        <h3 style="margin:0 0 6px;">🧭 跳板机控制台（Bastion / ProxyJump）</h3>
+        <p class="muted small" style="margin:0 0 12px;">零明文密码存储 · 支持 SSH/Banner 连通性探测、<code>ProxyJump (-J)</code> 跳板命令与 <code>~/.ssh/config</code> 生成、免密白名单只读诊断终端（全程记录审计日志）。</p>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;margin-bottom:12px;">
+          <div>
+            <label class="small muted">选择主机资产</label>
+            <select id="bs-preset">
+              ${hostList.map((h, i) => `<option value="${i}">${esc(h.name)} (${esc(h.ip)})</option>`).join('')}
+              <option value="custom">自定义地址…</option>
+            </select>
+          </div>
+          <div><label class="small muted">目标 IP / 域名</label><input id="bs-ip" value="${esc(defaultHost.ip)}" /></div>
+          <div><label class="small muted">端口</label><input id="bs-port" type="number" value="${esc(defaultHost.port)}" /></div>
+          <div><label class="small muted">用户名</label><input id="bs-user" value="${esc(defaultHost.username)}" /></div>
+          <div><label class="small muted">跳板机地址（可选，如 root@10.0.0.112）</label><input id="bs-jump" value="" placeholder="留空表示直连" /></div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px;">
+          <button type="button" class="btn btn-primary small" id="bs-probe">🔍 检测 SSH 连通性</button>
+          <button type="button" class="btn small" id="bs-copy-cmd">复制 SSH 命令</button>
+          <button type="button" class="btn small" id="bs-copy-cfg">复制 ~/.ssh/config</button>
+          <span id="bs-status" class="small muted"></span>
+        </div>
+        <div class="code-viewer">
+          <div class="code-viewer-head"><span>SSH 连接命令 / ProxyJump 配置</span></div>
+          <pre id="bs-cmd-out" style="padding:10px 14px !important;white-space:pre-wrap;"></pre>
+        </div>
+      </div>
+      <div class="card" style="padding:14px;">
+        <h4 style="margin:0 0 8px;">⚡ 白名单只读远程诊断终端（免密模式）</h4>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;">
+          ${[['uptime', '负载 uptime'], ['free', '内存 free -h'], ['disk', '磁盘 df -h'], ['uname', '内核 uname -a'], ['ports', '端口 ss -tlnp'], ['docker', '容器 docker ps'], ['top_cpu', 'Top CPU'], ['top_mem', 'Top 内存']].map(([k, l]) => `<button type="button" class="btn small" data-bs-exec="${k}">${l}</button>`).join('')}
+        </div>
+        <div class="code-viewer">
+          <div class="code-viewer-head"><span id="bs-term-title">终端输出（点击上方按钮执行）</span><button type="button" class="btn small" id="bs-term-copy">复制输出</button></div>
+          <pre id="bs-term-out" style="min-height:130px;max-height:360px;white-space:pre-wrap;">就绪。</pre>
+        </div>
+      </div>`;
+
+    const pSel = document.getElementById('bs-preset');
+    const ipIn = document.getElementById('bs-ip');
+    const portIn = document.getElementById('bs-port');
+    const userIn = document.getElementById('bs-user');
+    const jumpIn = document.getElementById('bs-jump');
+    const cmdOut = document.getElementById('bs-cmd-out');
+    const stBox = document.getElementById('bs-status');
+    const termOut = document.getElementById('bs-term-out');
+    const termTitle = document.getElementById('bs-term-title');
+
+    const buildSnippet = () => {
+      const ip = ipIn.value.trim() || '10.0.0.112';
+      const port = Number(portIn.value) || 22;
+      const usr = userIn.value.trim() || 'root';
+      const jmp = jumpIn.value.trim();
+      const cmd = `ssh ${jmp ? `-J ${jmp} ` : ''}-p ${port} ${usr}@${ip}`;
+      const alias = `aura-${ip.replace(/[^a-zA-Z0-9]/g, '-')}`;
+      const cfg = `Host ${alias}\n    HostName ${ip}\n    User ${usr}\n    Port ${port}${jmp ? `\n    ProxyJump ${jmp}` : ''}\n    ServerAliveInterval 60`;
+      cmdOut.textContent = `# 一键连接命令：\n${cmd}\n\n# 追加到 ~/.ssh/config：\n${cfg}`;
+      return { cmd, cfg };
+    };
+    pSel.onchange = () => {
+      const h = hostList[Number(pSel.value)];
+      if (!h) return;
+      ipIn.value = h.ip; portIn.value = h.port; userIn.value = h.username;
+      buildSnippet();
+    };
+    [ipIn, portIn, userIn, jumpIn].forEach((i) => i.addEventListener('input', buildSnippet));
+    buildSnippet();
+
+    document.getElementById('bs-copy-cmd').onclick = () => window.auraCopy(buildSnippet().cmd, '已复制 SSH 命令 ✓');
+    document.getElementById('bs-copy-cfg').onclick = () => window.auraCopy(buildSnippet().cfg, '已复制 ~/.ssh/config 片段 ✓');
+    document.getElementById('bs-term-copy').onclick = () => window.auraCopy(termOut.textContent, '已复制终端输出 ✓');
+
+    document.getElementById('bs-probe').onclick = async () => {
+      stBox.textContent = '探测中…';
+      try {
+        const r = await api('/api/admin/bastion/probe', { method: 'POST', body: JSON.stringify({ ip: ipIn.value.trim(), port: Number(portIn.value) }) });
+        stBox.textContent = r.ok ? `🟢 可达 · ${r.latencyMs}ms ${r.banner ? `· ${r.banner}` : ''}` : `🔴 不可达 · ${r.error}`;
+      } catch (err) {
+        stBox.textContent = `检测失败：${err.message}`;
+      }
+    };
+
+    el.querySelectorAll('[data-bs-exec]').forEach((b) => {
+      b.onclick = async () => {
+        const cmdKey = b.dataset.bsExec;
+        termTitle.textContent = `执行中：${userIn.value}@${ipIn.value} -> ${cmdKey} ...`;
+        termOut.textContent = '正在连接远程主机…';
+        try {
+          const r = await api('/api/admin/bastion/exec', {
+            method: 'POST',
+            body: JSON.stringify({ ip: ipIn.value.trim(), port: Number(portIn.value), username: userIn.value.trim(), cmdKey }),
+          });
+          termTitle.textContent = `${r.ok ? '🟢' : '⚠️'} ${r.target} $ ${r.cmd}`;
+          termOut.textContent = r.ok ? (r.output || '(无输出)') : `${r.output}\n\n💡 提示：${r.tip || ''}`;
+        } catch (err) {
+          termOut.textContent = `执行异常：${err.message}`;
+        }
+      };
+    });
   }
 
   async function renderPosts(el) {

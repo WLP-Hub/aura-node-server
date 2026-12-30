@@ -100,4 +100,4 @@ aura-node-server/
 - **全套监控接入**：Prometheus `/metrics`、Grafana 开箱看板 `monitoring/grafana-dashboard.json`、Zabbix `/api/zabbix`
 - **双脚本体系**：`deploy.sh`（双模式自愈部署）+ `ops.sh`（日常运维与监控栈启停）
 - **缓存策略**：静态资源带 `?v=` 版本号参数，Service Worker 升级为 `aura-node-v3`
-- **v2.1 企业级运维增强**：后台 **「🐳 容器管理」** 完整覆盖容器/镜像/卷/网络管理 + Top CPU/内存排行 + Inspect 脱敏 + 批量操作 + 日志增强弹窗；新增 **「📡 拨测/资产」** Tab（HTTP 拨测监测 + SSH 主机资产清单 + 整站迁移包 JSON 导出）
+- **v2.1 企业级运维增强**：后台 **「🐳 容器管理」** 完整覆盖容器/镜像/卷/网络管理 + Top CPU/内存排行 + Inspect 脱敏 + 批量操作 + 日志增强弹窗；新增 **「📡 拨测/资产」** Tab（HTTP 拨测监测 + SSH 主机资产清单 + 整站迁移包 JSON 导出）；新增 **「🧭 跳板机」** Tab（SSH Banner 探测、`ProxyJump` 命令/`~/.ssh/config` 生成、白名单只读诊断终端与全程审计）

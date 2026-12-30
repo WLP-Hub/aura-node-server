@@ -1,5 +1,6 @@
 import http from 'node:http';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
@@ -1307,6 +1308,106 @@ async function handleRequest(req, res) {
       if (method === 'DELETE' && hostDel) {
         db.prepare('DELETE FROM hosts WHERE id = ?').run(Number(hostDel[1]));
         bytesSent = sendJson(res, 200, { ok: true });
+        return finishLog();
+      }
+
+      // 跳板机：SSH TCP 连通性 & Banner 探测（零依赖 net.Socket）
+      if (method === 'POST' && pathname === '/api/admin/bastion/probe') {
+        const body = await readJsonBody(req);
+        const hostIp = String(body.ip || '').trim();
+        const hostPort = Math.max(1, Math.min(65535, Number(body.port) || 22));
+        if (!hostIp || !/^[a-zA-Z0-9._:-]+$/.test(hostIp)) {
+          bytesSent = sendJson(res, 400, { error: '无效的主机 IP 或域名' });
+          return finishLog();
+        }
+        const t0 = Date.now();
+        const result = await new Promise((resolve) => {
+          const sock = new net.Socket();
+          let banner = '';
+          let done = false;
+          const finish = (ok, err = '') => {
+            if (done) return;
+            done = true;
+            try { sock.destroy(); } catch { /* ignore */ }
+            resolve({ ok, ip: hostIp, port: hostPort, latencyMs: Date.now() - t0, banner: banner.trim().slice(0, 120), error: err });
+          };
+          sock.setTimeout(3500);
+          sock.on('data', (chunk) => {
+            banner += chunk.toString('utf8');
+            if (banner.includes('\n') || banner.length >= 64) finish(true);
+          });
+          sock.on('connect', () => {
+            // 等待 400ms 读取 SSH Banner
+            setTimeout(() => finish(true), 400);
+          });
+          sock.on('timeout', () => finish(false, '连接超时'));
+          sock.on('error', (e) => finish(false, e.message));
+          sock.connect(hostPort, hostIp);
+        });
+        bytesSent = sendJson(res, 200, result);
+        return finishLog();
+      }
+
+      // 跳板机：白名单只读远程诊断命令（严格禁止任意命令注入，仅允许免密 SSH 执行，全程审计）
+      const BASTION_ALLOWED_CMDS = {
+        uptime: 'uptime',
+        free: 'free -h',
+        disk: 'df -h',
+        uname: 'uname -a',
+        ports: 'ss -tlnp',
+        docker: 'docker ps --format "table {{.Names}}\\t{{.Status}}\\t{{.Ports}}"',
+        top_cpu: 'ps aux --sort=-%cpu | head -n 11',
+        top_mem: 'ps aux --sort=-%mem | head -n 11',
+      };
+      if (method === 'POST' && pathname === '/api/admin/bastion/exec') {
+        const body = await readJsonBody(req);
+        const hostIp = String(body.ip || '').trim();
+        const hostPort = Math.max(1, Math.min(65535, Number(body.port) || 22));
+        const sshUser = String(body.username || 'root').trim();
+        const cmdKey = String(body.cmdKey || 'uptime');
+        const remoteCmd = BASTION_ALLOWED_CMDS[cmdKey];
+        if (!remoteCmd) {
+          bytesSent = sendJson(res, 400, { error: '不在允许的只读诊断命令白名单内' });
+          return finishLog();
+        }
+        if (!hostIp || !/^[a-zA-Z0-9._-]+$/.test(hostIp) || !/^[a-zA-Z0-9._-]+$/.test(sshUser)) {
+          bytesSent = sendJson(res, 400, { error: '无效的主机或用户名格式' });
+          return finishLog();
+        }
+        const sshArgs = [
+          '-o', 'BatchMode=yes',
+          '-o', 'StrictHostKeyChecking=no',
+          '-o', 'ConnectTimeout=5',
+          '-p', String(hostPort),
+          `${sshUser}@${hostIp}`,
+          remoteCmd,
+        ];
+        const execOut = await new Promise((resolve) => {
+          execFile('ssh', sshArgs, { timeout: 10000 }, (err, stdout, stderr) => {
+            if (err) {
+              const noBin = err.code === 'ENOENT';
+              resolve({
+                ok: false,
+                noSshClient: noBin,
+                output: String(stderr || err.message || ''),
+                tip: noBin
+                  ? '当前运行容器未安装 openssh-client，请使用右侧「复制 SSH / ProxyJump 命令」在本机终端连接。'
+                  : '请先将本机 SSH 公钥添加到目标主机 ~/.ssh/authorized_keys 以启用免密诊断。',
+              });
+            } else {
+              resolve({ ok: true, output: String(stdout || '') });
+            }
+          });
+        });
+        recordAuditLog({
+          operator: user.username,
+          module: 'bastion',
+          action: `exec_${cmdKey}`,
+          status: execOut.ok ? 'success' : 'failed',
+          detail: { target: `${sshUser}@${hostIp}:${hostPort}`, cmd: remoteCmd },
+          ip,
+        });
+        bytesSent = sendJson(res, 200, { ...execOut, cmd: remoteCmd, target: `${sshUser}@${hostIp}:${hostPort}` });
         return finishLog();
       }
 
