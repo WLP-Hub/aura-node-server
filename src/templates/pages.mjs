@@ -739,77 +739,21 @@ export function renderQAPage({ settings }) {
   return renderLayout({ title: 'AI 问答', settings, activeNav: '/qa/', bodyHtml, extraScript });
 }
 
-/** 内置 SRE 运维工具箱 */
+/** 内置 16 合 1 SRE 运维工具箱（由 /js/tools.js 驱动，纯本地零依赖） */
 export function renderToolsPage({ settings }) {
   const bodyHtml = `
-    <h1 style="margin:6px 0 18px;">🛠 SRE 运维工具箱</h1>
-    <div class="grid-2">
-      <section class="card">
-        <h2 style="margin:0 0 10px;font-size:16px;">时间戳转换</h2>
-        <div style="display:flex;gap:8px;margin-bottom:8px;">
-          <input id="ts-in" class="mono" placeholder="Unix 秒/毫秒时间戳" />
-          <button class="btn btn-primary" type="button" id="ts-now">当前</button>
-        </div>
-        <div id="ts-out" class="mono small muted">—</div>
-      </section>
-      <section class="card">
-        <h2 style="margin:0 0 10px;font-size:16px;">JWT Payload 解码（本地）</h2>
-        <textarea id="jwt-in" rows="3" class="mono" placeholder="粘贴 JWT Token…"></textarea>
-        <button class="btn btn-sm" style="margin-top:8px;" type="button" id="jwt-btn">解码</button>
-        <pre id="jwt-out" class="mono small" style="margin:8px 0 0;overflow-x:auto;"></pre>
-      </section>
-      <section class="card">
-        <h2 style="margin:0 0 10px;font-size:16px;">JSON 格式化</h2>
-        <textarea id="j-in" rows="5" class="mono" placeholder='{"hello":"aura"}'></textarea>
-        <div class="row-actions" style="margin-top:8px;">
-          <button class="btn btn-primary btn-sm" type="button" id="j-fmt">格式化</button>
-          <button class="btn btn-sm" type="button" id="j-min">压缩</button>
-        </div>
-      </section>
-      <section class="card">
-        <h2 style="margin:0 0 10px;font-size:16px;">UTF-8 Base64 编解码</h2>
-        <textarea id="b-in" rows="5" class="mono" placeholder="支持中文与 Emoji"></textarea>
-        <div class="row-actions" style="margin-top:8px;">
-          <button class="btn btn-primary btn-sm" type="button" id="b-enc">编码</button>
-          <button class="btn btn-sm" type="button" id="b-dec">解码</button>
-        </div>
-      </section>
-    </div>`;
-  const extraScript = `<script>
-    (function () {
-      var tsIn = document.getElementById('ts-in'), tsOut = document.getElementById('ts-out');
-      function fmtTs(v) {
-        var n = Number(v); if (!isFinite(n)) { tsOut.textContent = '无效时间戳'; return; }
-        var d = new Date(v.toString().length <= 10 ? n * 1000 : n);
-        tsOut.textContent = d.toLocaleString('zh-CN', { hour12: false }) + '  |  ISO: ' + d.toISOString();
-      }
-      document.getElementById('ts-now').onclick = function () { var s = Math.floor(Date.now() / 1000); tsIn.value = s; fmtTs(s); };
-      tsIn.oninput = function () { fmtTs(tsIn.value.trim()); };
-      document.getElementById('jwt-btn').onclick = function () {
-        try {
-          var p = document.getElementById('jwt-in').value.trim().split('.')[1];
-          var txt = atob(p.replace(/-/g, '+').replace(/_/g, '/'));
-          document.getElementById('jwt-out').textContent = JSON.stringify(JSON.parse(decodeURIComponent(escape(txt))), null, 2);
-        } catch (e) { document.getElementById('jwt-out').textContent = '解码失败：' + e.message; }
-      };
-      var jIn = document.getElementById('j-in');
-      document.getElementById('j-fmt').onclick = function () { try { jIn.value = JSON.stringify(JSON.parse(jIn.value), null, 2); } catch (e) { window.auraToast(e.message, 'err'); } };
-      document.getElementById('j-min').onclick = function () { try { jIn.value = JSON.stringify(JSON.parse(jIn.value)); } catch (e) { window.auraToast(e.message, 'err'); } };
-      var bIn = document.getElementById('b-in');
-      document.getElementById('b-enc').onclick = function () {
-        var bytes = new TextEncoder().encode(bIn.value), bin = '';
-        bytes.forEach(function (b) { bin += String.fromCharCode(b); });
-        bIn.value = btoa(bin);
-      };
-      document.getElementById('b-dec').onclick = function () {
-        try {
-          var bin = atob(bIn.value.trim()), bytes = Uint8Array.from(bin, function (c) { return c.charCodeAt(0); });
-          bIn.value = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-        } catch (e) { window.auraToast('非法 Base64', 'err'); }
-      };
-    })();
-  </script>`;
-  return renderLayout({ title: 'SRE 工具箱', settings, activeNav: '/tools/', bodyHtml, extraScript });
+    <div style="margin:6px 0 16px;display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:8px;">
+      <h1 style="margin:0;">🛠 SRE 运维工具箱 <span class="badge small">16 合 1</span></h1>
+      <span class="muted small">所有脚本生成、JWT 解码、密码与 Hash 均在浏览器本地完成，安全不上传</span>
+    </div>
+    <div id="sre-tools-app" class="card" style="padding:20px;text-align:center;">正在加载工具箱…</div>`;
+  return renderLayout({
+    title: 'SRE 工具箱',
+    settings,
+    activeNav: '/tools/',
+    bodyHtml,
+    extraScript: '<script src="/js/tools.js"></script>',
+  });
 }
 
 /** 独立关于我 / 简历 / 项目展示页 */

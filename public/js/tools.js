@@ -1,0 +1,592 @@
+(function () {
+  'use strict';
+
+  const root = document.getElementById('sre-tools-app');
+  if (!root) return;
+
+  function esc(v) {
+    return String(v ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function toast(msg, type) {
+    if (window.auraToast) window.auraToast(msg, type);
+  }
+
+  function copyText(text, label) {
+    navigator.clipboard.writeText(String(text || '')).then(
+      () => toast(label || '已复制到剪贴板 ✓', 'ok'),
+      () => toast('复制失败，请手动选中复制', 'err')
+    );
+  }
+
+  function downloadFile(filename, content) {
+    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast(`已下载 ${filename}`, 'ok');
+  }
+
+  const TOOLS = [
+    { id: 'linux-init', cat: '生成器', label: 'Linux 初始化脚本' },
+    { id: 'systemd', cat: '生成器', label: 'systemd 服务' },
+    { id: 'docker-gen', cat: '生成器', label: 'Docker / Compose' },
+    { id: 'backup-sh', cat: '生成器', label: '备份与清理脚本' },
+    { id: 'prom-alert', cat: '生成器', label: 'Prometheus 告警' },
+    { id: 'nginx-gen', cat: '生成器', label: 'Nginx 反代片段' },
+    { id: 'cron', cat: '计算/速查', label: 'Crontab 翻译' },
+    { id: 'cidr', cat: '计算/速查', label: 'CIDR 子网计算' },
+    { id: 'chmod', cat: '计算/速查', label: 'Chmod 权限计算' },
+    { id: 'cheatsheet', cat: '计算/速查', label: '排障命令速查' },
+    { id: 'json', cat: '编解码', label: 'JSON 格式化' },
+    { id: 'jwt', cat: '编解码', label: 'JWT 解码' },
+    { id: 'codec', cat: '编解码', label: 'Base64 / URL' },
+    { id: 'crypto', cat: '编解码', label: '密码 / UUID / Hash' },
+    { id: 'timestamp', cat: '时间/正则', label: '时间戳转换' },
+    { id: 'regex', cat: '时间/正则', label: '正则测试器' },
+  ];
+
+  const CHEATSHEET = [
+    { cat: 'CPU/负载', desc: '按 CPU 占用查看前 10 个进程', cmd: 'ps aux --sort=-%cpu | head -n 11' },
+    { cat: 'CPU/负载', desc: '实时采样 CPU/IO/上下文切换', cmd: 'vmstat 1 5' },
+    { cat: '内存', desc: '按内存占用查看前 10 个进程', cmd: 'ps aux --sort=-%mem | head -n 11' },
+    { cat: '内存', desc: '查看内核 OOM Killer 记录', cmd: 'dmesg -T | grep -i -E "oom|killed" | tail -n 15' },
+    { cat: '磁盘/IO', desc: '查找大于 100MB 的文件', cmd: 'find / -type f -size +100M -exec ls -lh {} + 2>/dev/null | head -n 20' },
+    { cat: '磁盘/IO', desc: '统计当前目录各子目录大小', cmd: 'du -sh * | sort -hr | head -n 15' },
+    { cat: '磁盘/IO', desc: '查看 inode 使用率', cmd: 'df -i' },
+    { cat: '网络', desc: '查看监听端口与对应进程', cmd: 'ss -tlnp' },
+    { cat: '网络', desc: '查看 TCP 连接状态统计', cmd: 'ss -s' },
+    { cat: '网络', desc: '测试接口耗时明细', cmd: 'curl -o /dev/null -s -w "DNS:%{time_namelookup}s Conn:%{time_connect}s TTFB:%{time_starttransfer}s Total:%{time_total}s Code:%{http_code}\\n" https://example.com' },
+    { cat: 'Docker', desc: '查看所有容器实时资源占用', cmd: 'docker stats --no-stream' },
+    { cat: 'Docker', desc: '清理无用镜像/容器/缓存', cmd: 'docker system prune -f' },
+    { cat: 'Docker', desc: '实时查看最近 100 行日志', cmd: 'docker logs -f --tail=100 <container>' },
+    { cat: 'K8s', desc: '查看异常状态 Pod', cmd: 'kubectl get pods -A | grep -v -E "Running|Completed"' },
+    { cat: 'K8s', desc: '查看 Pod 销毁或重启事件', cmd: 'kubectl get events -A --sort-by=.lastTimestamp | tail -n 25' },
+    { cat: 'systemd', desc: '查看所有失败的服务', cmd: 'systemctl --failed' },
+    { cat: 'systemd', desc: '查看某服务近 1 小时日志', cmd: 'journalctl -u <service> --since "1 hour ago" --no-pager' },
+    { cat: 'Nginx', desc: '校验配置并平滑重载', cmd: 'nginx -t && systemctl reload nginx' },
+    { cat: '安全', desc: '查看最近 SSH 登录失败 IP Top 10', cmd: 'grep "Failed password" /var/log/auth.log | awk \'{print $(NF-3)}\' | sort | uniq -c | sort -nr | head -n 10' },
+  ];
+
+  let activeId = 'linux-init';
+
+  function renderNav() {
+    const groups = {};
+    for (const t of TOOLS) {
+      if (!groups[t.cat]) groups[t.cat] = [];
+      groups[t.cat].push(t);
+    }
+    return Object.entries(groups).map(([cat, list]) => `
+      <div class="tool-group">
+        <div class="tool-group-title">${esc(cat)}</div>
+        ${list.map((t) => `<button type="button" class="tool-nav-btn ${t.id === activeId ? 'active' : ''}" data-tool="${t.id}">${esc(t.label)}</button>`).join('')}
+      </div>`).join('');
+  }
+
+  function renderShell() {
+    root.innerHTML = `
+      <div class="tools-layout">
+        <aside class="card tools-sidebar">${renderNav()}</aside>
+        <section class="card tools-panel" id="tool-panel"></section>
+      </div>`;
+    root.querySelectorAll('[data-tool]').forEach((b) => {
+      b.onclick = () => {
+        activeId = b.dataset.tool;
+        root.querySelectorAll('[data-tool]').forEach((x) => x.classList.toggle('active', x.dataset.tool === activeId));
+        renderTool(activeId);
+      };
+    });
+    renderTool(activeId);
+  }
+
+  function outBlock(id, filename) {
+    return `
+      <div style="display:flex;justify-content:space-between;align-items:center;margin:12px 0 6px;flex-wrap:wrap;gap:6px;">
+        <strong class="small">生成结果</strong>
+        <div style="display:flex;gap:6px;">
+          <button type="button" class="btn small" id="${id}-copy">复制</button>
+          ${filename ? `<button type="button" class="btn small btn-primary" id="${id}-dl">下载 ${esc(filename)}</button>` : ''}
+        </div>
+      </div>
+      <pre id="${id}-out" class="ai-output" style="white-space:pre-wrap;min-height:140px;max-height:420px;overflow:auto;"></pre>`;
+  }
+
+  function bindOut(id, filename) {
+    const out = document.getElementById(`${id}-out`);
+    document.getElementById(`${id}-copy`).onclick = () => copyText(out.textContent);
+    if (filename) {
+      document.getElementById(`${id}-dl`).onclick = () => downloadFile(filename, out.textContent);
+    }
+    return out;
+  }
+
+  function renderTool(id) {
+    const el = document.getElementById('tool-panel');
+    if (id === 'linux-init') {
+      el.innerHTML = `
+        <h2 style="margin:0 0 6px;">🐧 Linux 初始化与安全加固脚本生成器</h2>
+        <p class="muted small" style="margin:0 0 12px;">适配 Ubuntu / Debian，勾选需要的基线项即可一键生成可直接执行的 <code>init-server.sh</code>。</p>
+        <div class="tool-grid-2">
+          <label class="small"><input type="checkbox" id="li-upd" checked /> 更新系统软件源与常用工具（curl/vim/htop/jq）</label>
+          <label class="small"><input type="checkbox" id="li-tz" checked /> 设置时区为 Asia/Shanghai</label>
+          <label class="small"><input type="checkbox" id="li-bbr" checked /> 开启 TCP BBR 拥塞控制加速</label>
+          <label class="small"><input type="checkbox" id="li-ufw" checked /> 启用 UFW 防火墙（放行 SSH/80/443/3000）</label>
+          <label class="small"><input type="checkbox" id="li-f2b" checked /> 安装并启用 Fail2ban 防暴力破解</label>
+          <label class="small"><input type="checkbox" id="li-docker" checked /> 安装 Docker 与 Compose 插件</label>
+          <label class="small">SSH 端口：<input id="li-ssh" type="number" value="22" style="width:90px;" /></label>
+          <label class="small">Swap 大小(GB, 0跳过)：<input id="li-swap" type="number" value="2" style="width:90px;" /></label>
+        </div>
+        ${outBlock('li', 'init-server.sh')}`;
+      const out = bindOut('li', 'init-server.sh');
+      const gen = () => {
+        const sshPort = Number(document.getElementById('li-ssh').value) || 22;
+        const swapGb = Math.max(0, Number(document.getElementById('li-swap').value) || 0);
+        const lines = ['#!/usr/bin/env bash', 'set -Eeuo pipefail', 'echo "=== AURA SRE Server Init ==="'];
+        if (document.getElementById('li-upd').checked) {
+          lines.push('', '# 更新软件源与常用工具', 'apt-get update -y && apt-get install -y curl wget vim htop jq unzip git ca-certificates net-tools');
+        }
+        if (document.getElementById('li-tz').checked) {
+          lines.push('', '# 设置时区', 'timedatectl set-timezone Asia/Shanghai || ln -sf /usr/share/zoneinfo/Asia/Shanghai /etc/localtime');
+        }
+        if (swapGb > 0) {
+          lines.push('', `# 创建 ${swapGb}G Swap`, `if [ ! -f /swapfile ]; then fallocate -l ${swapGb}G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile && echo '/swapfile none swap sw 0 0' >> /etc/fstab; fi`);
+        }
+        if (document.getElementById('li-bbr').checked) {
+          lines.push('', '# 开启 TCP BBR', "grep -q 'tcp_bbr' /etc/sysctl.conf || cat <<EOF >> /etc/sysctl.conf\nnet.core.default_qdisc=fq\nnet.ipv4.tcp_congestion_control=bbr\nEOF\nsysctl -p");
+        }
+        if (document.getElementById('li-ufw').checked) {
+          lines.push('', '# 配置 UFW 防火墙', `apt-get install -y ufw`, `ufw allow ${sshPort}/tcp`, 'ufw allow 80/tcp', 'ufw allow 443/tcp', 'ufw allow 3000/tcp', 'ufw --force enable');
+        }
+        if (document.getElementById('li-f2b').checked) {
+          lines.push('', '# 安装 Fail2ban', 'apt-get install -y fail2ban && systemctl enable --now fail2ban');
+        }
+        if (document.getElementById('li-docker').checked) {
+          lines.push('', '# 安装 Docker', 'command -v docker >/dev/null || curl -fsSL https://get.docker.com | sh', 'systemctl enable --now docker');
+        }
+        lines.push('', 'echo "=== 初始化完成 ==="');
+        out.textContent = lines.join('\n');
+      };
+      el.querySelectorAll('input').forEach((inp) => inp.addEventListener('input', gen));
+      gen();
+    } else if (id === 'systemd') {
+      el.innerHTML = `
+        <h2 style="margin:0 0 6px;">⚙️ systemd 服务文件生成器</h2>
+        <div class="tool-grid-2">
+          <div><label class="small muted">服务名</label><input id="sd-name" value="my-app" /></div>
+          <div><label class="small muted">运行用户</label><input id="sd-user" value="root" /></div>
+          <div><label class="small muted">工作目录</label><input id="sd-dir" value="/opt/my-app" /></div>
+          <div><label class="small muted">启动命令 ExecStart</label><input id="sd-exec" value="/usr/bin/node src/server.mjs" /></div>
+          <div><label class="small muted">环境变量文件（可选）</label><input id="sd-env" value="/opt/my-app/.env" /></div>
+          <div><label class="small muted">内存上限（可选，如 512M）</label><input id="sd-mem" value="512M" /></div>
+        </div>
+        ${outBlock('sd', 'my-app.service')}`;
+      const out = bindOut('sd', 'my-app.service');
+      const gen = () => {
+        const name = document.getElementById('sd-name').value.trim() || 'my-app';
+        const user = document.getElementById('sd-user').value.trim() || 'root';
+        const dir = document.getElementById('sd-dir').value.trim() || '/opt/app';
+        const exec = document.getElementById('sd-exec').value.trim() || '/usr/bin/node index.js';
+        const envf = document.getElementById('sd-env').value.trim();
+        const mem = document.getElementById('sd-mem').value.trim();
+        out.textContent = `[Unit]
+Description=${name} service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=${user}
+WorkingDirectory=${dir}
+${envf ? `EnvironmentFile=-${envf}\n` : ''}ExecStart=${exec}
+Restart=always
+RestartSec=3
+LimitNOFILE=65535
+${mem ? `MemoryMax=${mem}\n` : ''}
+[Install]
+WantedBy=multi-user.target
+
+# 启用命令：
+# sudo tee /etc/systemd/system/${name}.service > /dev/null
+# sudo systemctl daemon-reload && sudo systemctl enable --now ${name}`;
+      };
+      el.querySelectorAll('input').forEach((inp) => inp.addEventListener('input', gen));
+      gen();
+    } else if (id === 'docker-gen') {
+      el.innerHTML = `
+        <h2 style="margin:0 0 6px;">🐳 Docker Run & Compose 生成器</h2>
+        <div class="tool-grid-2">
+          <div><label class="small muted">容器名称</label><input id="dk-name" value="web-app" /></div>
+          <div><label class="small muted">镜像 Image</label><input id="dk-img" value="nginx:alpine" /></div>
+          <div><label class="small muted">端口映射（宿主机:容器）</label><input id="dk-port" value="8080:80" /></div>
+          <div><label class="small muted">卷挂载（宿主机:容器）</label><input id="dk-vol" value="./data:/data" /></div>
+          <div><label class="small muted">环境变量（KEY=VAL 逗号分隔）</label><input id="dk-env" value="TZ=Asia/Shanghai,NODE_ENV=production" /></div>
+          <div><label class="small muted">重启策略</label><select id="dk-rst"><option value="unless-stopped">unless-stopped</option><option value="always">always</option><option value="on-failure">on-failure</option></select></div>
+        </div>
+        ${outBlock('dk', 'docker-compose.yml')}`;
+      const out = bindOut('dk', 'docker-compose.yml');
+      const gen = () => {
+        const name = document.getElementById('dk-name').value.trim() || 'app';
+        const img = document.getElementById('dk-img').value.trim() || 'nginx:alpine';
+        const port = document.getElementById('dk-port').value.trim();
+        const vol = document.getElementById('dk-vol').value.trim();
+        const envs = document.getElementById('dk-env').value.split(',').map((s) => s.trim()).filter(Boolean);
+        const rst = document.getElementById('dk-rst').value;
+        const cmd = `docker run -d --name ${name} --restart ${rst}${port ? ` -p ${port}` : ''}${vol ? ` -v ${vol}` : ''}${envs.map((e) => ` -e ${e}`).join('')} ${img}`;
+        const yml = `services:
+  ${name}:
+    image: ${img}
+    container_name: ${name}
+    restart: ${rst}
+${port ? `    ports:\n      - "${port}"\n` : ''}${vol ? `    volumes:\n      - ${vol}\n` : ''}${envs.length ? `    environment:\n${envs.map((e) => `      - ${e}`).join('\n')}\n` : ''}    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "5"`;
+        out.textContent = `# docker run 命令：\n${cmd}\n\n# docker-compose.yml：\n${yml}`;
+      };
+      el.querySelectorAll('input,select').forEach((inp) => inp.addEventListener('input', gen));
+      gen();
+    } else if (id === 'backup-sh') {
+      el.innerHTML = `
+        <h2 style="margin:0 0 6px;">💾 定时备份与清理脚本生成器</h2>
+        <div class="tool-grid-2">
+          <div><label class="small muted">备份类型</label><select id="bk-type"><option value="dir">目录打包 (tar.gz)</option><option value="sqlite">SQLite 在线快照</option><option value="mysql">MySQL mysqldump</option></select></div>
+          <div><label class="small muted">源路径 / 数据库名</label><input id="bk-src" value="/opt/aura-node-server/data" /></div>
+          <div><label class="small muted">备份存放目录</label><input id="bk-dst" value="/data/backups" /></div>
+          <div><label class="small muted">保留天数</label><input id="bk-keep" type="number" value="7" /></div>
+        </div>
+        ${outBlock('bk', 'backup.sh')}`;
+      const out = bindOut('bk', 'backup.sh');
+      const gen = () => {
+        const type = document.getElementById('bk-type').value;
+        const src = document.getElementById('bk-src').value.trim();
+        const dst = document.getElementById('bk-dst').value.trim() || '/data/backups';
+        const keep = Math.max(1, Number(document.getElementById('bk-keep').value) || 7);
+        let cmd = `tar -czf "$DEST/backup-$TS.tar.gz" -C "$(dirname '${src}')" "$(basename '${src}')"`;
+        if (type === 'sqlite') cmd = `sqlite3 "${src}" ".backup '$DEST/sqlite-$TS.db'"`;
+        else if (type === 'mysql') cmd = `mysqldump -u root -p"$MYSQL_PWD" --single-transaction "${src}" | gzip > "$DEST/mysql-$TS.sql.gz"`;
+        out.textContent = `#!/usr/bin/env bash
+set -Eeuo pipefail
+TS="$(date +%Y%m%d-%H%M%S)"
+DEST="${dst}"
+mkdir -p "$DEST"
+
+${cmd}
+
+# 清理 ${keep} 天前的旧备份
+find "$DEST" -type f -mtime +${keep} -delete
+echo "[OK] 备份完成: $TS"
+
+# crontab 示例（每天凌晨 3 点执行）：
+# 0 3 * * * /bin/bash /opt/scripts/backup.sh >> /var/log/backup.log 2>&1`;
+      };
+      el.querySelectorAll('input,select').forEach((inp) => inp.addEventListener('input', gen));
+      gen();
+    } else if (id === 'prom-alert') {
+      el.innerHTML = `
+        <h2 style="margin:0 0 6px;">🚨 Prometheus 告警规则生成器</h2>
+        <div class="tool-grid-2">
+          <div><label class="small muted">CPU 使用率阈值 (%)</label><input id="pa-cpu" type="number" value="85" /></div>
+          <div><label class="small muted">内存使用率阈值 (%)</label><input id="pa-mem" type="number" value="85" /></div>
+          <div><label class="small muted">磁盘使用率阈值 (%)</label><input id="pa-disk" type="number" value="85" /></div>
+          <div><label class="small muted">持续时间 for</label><input id="pa-for" value="5m" /></div>
+        </div>
+        ${outBlock('pa', 'alerts.yml')}`;
+      const out = bindOut('pa', 'alerts.yml');
+      const gen = () => {
+        const cpu = Number(document.getElementById('pa-cpu').value) || 85;
+        const mem = Number(document.getElementById('pa-mem').value) || 85;
+        const disk = Number(document.getElementById('pa-disk').value) || 85;
+        const dur = document.getElementById('pa-for').value.trim() || '5m';
+        out.textContent = `groups:
+  - name: aura-node-alerts
+    rules:
+      - alert: InstanceDown
+        expr: up == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "实例 {{ $labels.instance }} 已宕机"
+      - alert: HighCpuUsage
+        expr: (1 - avg by(instance)(irate(node_cpu_seconds_total{mode="idle"}[5m]))) * 100 > ${cpu}
+        for: ${dur}
+        labels: { severity: warning }
+        annotations:
+          summary: "CPU 使用率超过 ${cpu}% ({{ $value | printf \"%.1f\" }}%)"
+      - alert: HighMemoryUsage
+        expr: (1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes) * 100 > ${mem}
+        for: ${dur}
+        labels: { severity: warning }
+        annotations:
+          summary: "内存使用率超过 ${mem}%"
+      - alert: HighDiskUsage
+        expr: (1 - node_filesystem_avail_bytes{fstype!~"tmpfs|overlay"} / node_filesystem_size_bytes{fstype!~"tmpfs|overlay"}) * 100 > ${disk}
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "磁盘分区 {{ $labels.mountpoint }} 使用率超过 ${disk}%"`;
+      };
+      el.querySelectorAll('input').forEach((inp) => inp.addEventListener('input', gen));
+      gen();
+    } else if (id === 'nginx-gen') {
+      el.innerHTML = `
+        <h2 style="margin:0 0 6px;">🌐 Nginx 反向代理快速生成器</h2>
+        <div class="tool-grid-2">
+          <div><label class="small muted">域名</label><input id="ng-dom" value="blog.example.com" /></div>
+          <div><label class="small muted">后端端口</label><input id="ng-port" type="number" value="3000" /></div>
+          <label class="small"><input type="checkbox" id="ng-ssl" checked /> 启用 HTTPS (443)</label>
+          <label class="small"><input type="checkbox" id="ng-ws" checked /> 支持 WebSocket / SSE</label>
+        </div>
+        ${outBlock('ng', 'site.conf')}`;
+      const out = bindOut('ng', 'site.conf');
+      const gen = () => {
+        const d = document.getElementById('ng-dom').value.trim() || 'example.com';
+        const p = Number(document.getElementById('ng-port').value) || 3000;
+        const ssl = document.getElementById('ng-ssl').checked;
+        const ws = document.getElementById('ng-ws').checked;
+        out.textContent = `${ssl ? `server {\n    listen 80;\n    server_name ${d};\n    return 301 https://$host$request_uri;\n}\n\n` : ''}server {
+    listen ${ssl ? '443 ssl http2' : '80'};
+    server_name ${d};
+${ssl ? `    ssl_certificate     /etc/letsencrypt/live/${d}/fullchain.pem;\n    ssl_certificate_key /etc/letsencrypt/live/${d}/privkey.pem;\n` : ''}    client_max_body_size 20m;
+
+    location / {
+        proxy_pass http://127.0.0.1:${p};
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+${ws ? '        proxy_set_header Upgrade $http_upgrade;\n        proxy_set_header Connection "upgrade";\n        proxy_buffering off;\n' : ''}    }
+}`;
+      };
+      el.querySelectorAll('input').forEach((inp) => inp.addEventListener('input', gen));
+      gen();
+    } else if (id === 'cron') {
+      el.innerHTML = `
+        <h2 style="margin:0 0 6px;">⏱ Crontab 表达式生成与翻译</h2>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;">
+          ${[['* * * * *', '每分钟'], ['*/5 * * * *', '每5分钟'], ['0 * * * *', '每小时整点'], ['0 3 * * *', '每天03:00'], ['0 9 * * 1-5', '工作日09:00'], ['0 0 * * 0', '每周日0点'], ['0 2 1 * *', '每月1日02:00']].map(([exp, lbl]) => `<button type="button" class="btn small" data-cron="${exp}">${lbl}</button>`).join('')}
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <input id="cr-in" value="0 3 * * *" class="mono" />
+          <button type="button" class="btn small btn-primary" id="cr-copy">复制</button>
+        </div>
+        <div id="cr-desc" class="card" style="margin-top:12px;padding:12px;font-weight:600;"></div>`;
+      const input = document.getElementById('cr-in');
+      const desc = document.getElementById('cr-desc');
+      const explain = () => {
+        const parts = input.value.trim().split(/\s+/);
+        if (parts.length !== 5) { desc.textContent = '请输入标准的 5 段 Cron 表达式：分 时 日 月 周'; return; }
+        const [m, h, dom, mon, dow] = parts;
+        desc.textContent = `含义：月份(${mon === '*' ? '每月' : mon}) · 日期(${dom === '*' ? '每日' : dom}) · 星期(${dow === '*' ? '不限' : dow}) · 小时(${h === '*' ? '每小时' : h}) · 分钟(${m === '*' ? '每分钟' : m})`;
+      };
+      input.addEventListener('input', explain);
+      el.querySelectorAll('[data-cron]').forEach((b) => (b.onclick = () => { input.value = b.dataset.cron; explain(); }));
+      document.getElementById('cr-copy').onclick = () => copyText(input.value);
+      explain();
+    } else if (id === 'cidr') {
+      el.innerHTML = `
+        <h2 style="margin:0 0 6px;">🌐 IPv4 CIDR 子网计算器</h2>
+        <div style="display:flex;gap:8px;margin-bottom:12px;">
+          <input id="ci-in" value="10.0.0.0/24" placeholder="例如 192.168.1.0/24" class="mono" />
+          <button type="button" class="btn btn-primary small" id="ci-calc">计算</button>
+        </div>
+        <div id="ci-out" class="ai-output"></div>`;
+      const calc = () => {
+        const raw = document.getElementById('ci-in').value.trim();
+        const m = raw.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)\/(\d+)$/);
+        const out = document.getElementById('ci-out');
+        if (!m) { out.textContent = '格式错误，请输入如 10.0.0.0/24'; return; }
+        const oct = m.slice(1, 5).map(Number);
+        const prefix = Number(m[5]);
+        if (oct.some((x) => x < 0 || x > 255) || prefix < 0 || prefix > 32) { out.textContent = 'IP 或掩码位数超出范围'; return; }
+        const ipInt = ((oct[0] << 24) | (oct[1] << 16) | (oct[2] << 8) | oct[3]) >>> 0;
+        const mask = prefix === 0 ? 0 : (0xffffffff << (32 - prefix)) >>> 0;
+        const net = (ipInt & mask) >>> 0;
+        const bcast = (net | (~mask >>> 0)) >>> 0;
+        const fmt = (n) => [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255].join('.');
+        const total = Math.pow(2, 32 - prefix);
+        const usable = prefix >= 31 ? total : Math.max(0, total - 2);
+        out.textContent = `网络地址:   ${fmt(net)}/${prefix}\n子网掩码:   ${fmt(mask)}\n通配符掩码: ${fmt(~mask >>> 0)}\n广播地址:   ${fmt(bcast)}\n可用范围:   ${prefix >= 31 ? `${fmt(net)} ~ ${fmt(bcast)}` : `${fmt(net + 1)} ~ ${fmt(bcast - 1)}`}\n总 IP 数:   ${total}\n可用主机数: ${usable}`;
+      };
+      document.getElementById('ci-calc').onclick = calc;
+      document.getElementById('ci-in').addEventListener('input', calc);
+      calc();
+    } else if (id === 'chmod') {
+      el.innerHTML = `
+        <h2 style="margin:0 0 6px;">🔒 Linux Chmod 权限计算器</h2>
+        <div class="tool-grid-3" style="margin-bottom:12px;">
+          ${[['u', '所有者 (Owner)'], ['g', '所属组 (Group)'], ['o', '其他人 (Others)']].map(([k, lbl]) => `
+            <div class="card" style="padding:10px;">
+              <strong class="small">${lbl}</strong><br/>
+              <label class="small"><input type="checkbox" data-cm="${k}" value="4" ${k === 'u' || k === 'g' || k === 'o' ? 'checked' : ''} /> 读 (r=4)</label><br/>
+              <label class="small"><input type="checkbox" data-cm="${k}" value="2" ${k === 'u' ? 'checked' : ''} /> 写 (w=2)</label><br/>
+              <label class="small"><input type="checkbox" data-cm="${k}" value="1" checked /> 执行 (x=1)</label>
+            </div>`).join('')}
+        </div>
+        <div id="cm-out" class="ai-output mono"></div>`;
+      const calc = () => {
+        const calcOne = (k) => {
+          let v = 0;
+          el.querySelectorAll(`[data-cm="${k}"]:checked`).forEach((c) => { v += Number(c.value); });
+          return v;
+        };
+        const sym = (v) => `${v & 4 ? 'r' : '-'}${v & 2 ? 'w' : '-'}${v & 1 ? 'x' : '-'}`;
+        const u = calcOne('u'), g = calcOne('g'), o = calcOne('o');
+        document.getElementById('cm-out').textContent = `八进制: ${u}${g}${o}\n符号表示: ${sym(u)}${sym(g)}${sym(o)}\n执行命令: chmod ${u}${g}${o} <目标文件>`;
+      };
+      el.querySelectorAll('[data-cm]').forEach((c) => c.addEventListener('change', calc));
+      calc();
+    } else if (id === 'cheatsheet') {
+      el.innerHTML = `
+        <h2 style="margin:0 0 6px;">📖 SRE 排障高频命令速查表</h2>
+        <input id="cs-q" placeholder="搜索关键词：cpu / docker / nginx / oom / ssl / k8s…" style="margin-bottom:12px;" />
+        <div id="cs-list" style="display:grid;gap:8px;"></div>`;
+      const render = () => {
+        const q = document.getElementById('cs-q').value.trim().toLowerCase();
+        const items = CHEATSHEET.filter((x) => !q || x.cat.toLowerCase().includes(q) || x.desc.toLowerCase().includes(q) || x.cmd.toLowerCase().includes(q));
+        document.getElementById('cs-list').innerHTML = items.map((it) => `
+          <div style="border:1px solid rgba(148,163,184,.2);border-radius:8px;padding:8px 12px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:4px;">
+              <span class="small"><span class="badge small">${esc(it.cat)}</span> ${esc(it.desc)}</span>
+              <button type="button" class="btn small" data-cs-copy="${esc(it.cmd)}">复制</button>
+            </div>
+            <code class="mono small" style="word-break:break-all;">${esc(it.cmd)}</code>
+          </div>`).join('');
+        el.querySelectorAll('[data-cs-copy]').forEach((b) => (b.onclick = () => copyText(b.dataset.csCopy)));
+      };
+      document.getElementById('cs-q').addEventListener('input', render);
+      render();
+    } else if (id === 'json') {
+      el.innerHTML = `
+        <h2 style="margin:0 0 6px;">{} JSON 格式化 / 压缩 / 校验</h2>
+        <textarea id="js-in" rows="9" class="mono" placeholder='{"name":"aura","ok":true}'></textarea>
+        <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap;">
+          <button class="btn btn-primary small" id="js-fmt">美化 (2 空格)</button>
+          <button class="btn small" id="js-min">压缩单行</button>
+          <button class="btn small" id="js-copy">复制</button>
+        </div>`;
+      const ta = document.getElementById('js-in');
+      document.getElementById('js-fmt').onclick = () => { try { ta.value = JSON.stringify(JSON.parse(ta.value), null, 2); toast('JSON 校验通过并已格式化', 'ok'); } catch (e) { toast('语法错误：' + e.message, 'err'); } };
+      document.getElementById('js-min').onclick = () => { try { ta.value = JSON.stringify(JSON.parse(ta.value)); } catch (e) { toast('语法错误：' + e.message, 'err'); } };
+      document.getElementById('js-copy').onclick = () => copyText(ta.value);
+    } else if (id === 'jwt') {
+      el.innerHTML = `
+        <h2 style="margin:0 0 6px;">🎫 JWT Token 本地解码器</h2>
+        <p class="muted small" style="margin:0 0 8px;">纯浏览器本地解析，不会发送任何数据到服务器。</p>
+        <textarea id="jwt-in" rows="4" class="mono" placeholder="粘贴 eyJhbGciOi..."></textarea>
+        <button class="btn btn-primary small" id="jwt-btn" style="margin:8px 0;">解析</button>
+        <pre id="jwt-out" class="ai-output" style="white-space:pre-wrap;"></pre>`;
+      document.getElementById('jwt-btn').onclick = () => {
+        try {
+          const parts = document.getElementById('jwt-in').value.trim().split('.');
+          if (parts.length < 2) throw new Error('无效 JWT 格式');
+          const dec = (s) => JSON.parse(decodeURIComponent(escape(atob(s.replace(/-/g, '+').replace(/_/g, '/')))));
+          const header = dec(parts[0]), payload = dec(parts[1]);
+          let tip = '';
+          if (payload.exp) {
+            const expMs = payload.exp * 1000;
+            tip = `\n\n过期时间 (exp): ${new Date(expMs).toLocaleString()} ${Date.now() > expMs ? '❌ 已过期' : '✅ 未过期'}`;
+          }
+          document.getElementById('jwt-out').textContent = `HEADER:\n${JSON.stringify(header, null, 2)}\n\nPAYLOAD:\n${JSON.stringify(payload, null, 2)}${tip}`;
+        } catch (e) {
+          document.getElementById('jwt-out').textContent = '解析失败：' + e.message;
+        }
+      };
+    } else if (id === 'codec') {
+      el.innerHTML = `
+        <h2 style="margin:0 0 6px;">🔤 Base64 / URL 编解码</h2>
+        <textarea id="cd-in" rows="6" class="mono" placeholder="输入原文或编码字符串…"></textarea>
+        <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap;">
+          <button class="btn btn-primary small" id="cd-b64e">Base64 编码</button>
+          <button class="btn small" id="cd-b64d">Base64 解码</button>
+          <button class="btn small" id="cd-urle">URL 编码</button>
+          <button class="btn small" id="cd-urld">URL 解码</button>
+          <button class="btn small" id="cd-copy">复制</button>
+        </div>`;
+      const ta = document.getElementById('cd-in');
+      document.getElementById('cd-b64e').onclick = () => { ta.value = btoa(String.fromCharCode(...new TextEncoder().encode(ta.value))); };
+      document.getElementById('cd-b64d').onclick = () => { try { ta.value = new TextDecoder('utf-8', { fatal: true }).decode(Uint8Array.from(atob(ta.value.trim()), (c) => c.charCodeAt(0))); } catch { toast('非法 Base64', 'err'); } };
+      document.getElementById('cd-urle').onclick = () => { ta.value = encodeURIComponent(ta.value); };
+      document.getElementById('cd-urld').onclick = () => { try { ta.value = decodeURIComponent(ta.value); } catch { toast('非法 URL 编码', 'err'); } };
+      document.getElementById('cd-copy').onclick = () => copyText(ta.value);
+    } else if (id === 'crypto') {
+      el.innerHTML = `
+        <h2 style="margin:0 0 6px;">🔑 强密码 / UUID / SHA-256 生成器</h2>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px;">
+          <label class="small">密码长度 <input id="cr-len" type="number" value="20" min="8" max="64" style="width:68px;" /></label>
+          <button class="btn btn-primary small" id="cr-pwd">生成强密码</button>
+          <button class="btn small" id="cr-uuid">生成 UUID v4</button>
+          <button class="btn small" id="cr-hex">生成 32B Hex Secret</button>
+        </div>
+        <input id="cr-out" class="mono" readonly style="margin-bottom:14px;" />
+        <h4 style="margin:0 0 6px;">SHA-256 / SHA-512 摘要计算</h4>
+        <input id="sh-in" placeholder="输入文本计算哈希…" style="margin-bottom:8px;" />
+        <div id="sh-out" class="ai-output mono small"></div>`;
+      const out = document.getElementById('cr-out');
+      document.getElementById('cr-pwd').onclick = () => {
+        const len = Math.max(8, Math.min(64, Number(document.getElementById('cr-len').value) || 20));
+        const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789!@#$%^&*_-';
+        const arr = crypto.getRandomValues(new Uint32Array(len));
+        out.value = Array.from(arr, (x) => chars[x % chars.length]).join('');
+        copyText(out.value, '已生成强密码并复制 ✓');
+      };
+      document.getElementById('cr-uuid').onclick = () => { out.value = crypto.randomUUID(); copyText(out.value, 'UUID 已复制 ✓'); };
+      document.getElementById('cr-hex').onclick = () => { out.value = Array.from(crypto.getRandomValues(new Uint8Array(32)), (b) => b.toString(16).padStart(2, '0')).join(''); copyText(out.value, 'Hex Secret 已复制 ✓'); };
+      document.getElementById('sh-in').addEventListener('input', async (e) => {
+        const buf = new TextEncoder().encode(e.target.value);
+        const h256 = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', buf)), (b) => b.toString(16).padStart(2, '0')).join('');
+        const h512 = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-512', buf)), (b) => b.toString(16).padStart(2, '0')).join('');
+        document.getElementById('sh-out').textContent = `SHA-256:\n${h256}\n\nSHA-512:\n${h512}`;
+      });
+    } else if (id === 'timestamp') {
+      el.innerHTML = `
+        <h2 style="margin:0 0 6px;">🕒 Unix 时间戳转换器</h2>
+        <div class="card" style="padding:10px 14px;margin-bottom:12px;">当前时间戳：<strong class="mono" id="ts-now">${Math.floor(Date.now() / 1000)}</strong></div>
+        <div class="tool-grid-2">
+          <div><label class="small muted">时间戳（秒或毫秒）</label><input id="ts-in" value="${Math.floor(Date.now() / 1000)}" class="mono" /></div>
+          <div><label class="small muted">转换结果</label><input id="ts-out" readonly class="mono" /></div>
+        </div>`;
+      const conv = () => {
+        let n = Number(document.getElementById('ts-in').value.trim());
+        if (!Number.isFinite(n)) return;
+        if (String(Math.floor(n)).length <= 10) n *= 1000;
+        const d = new Date(n);
+        document.getElementById('ts-out').value = `${d.toLocaleString()} | UTC: ${d.toISOString()}`;
+      };
+      document.getElementById('ts-in').addEventListener('input', conv);
+      conv();
+    } else if (id === 'regex') {
+      el.innerHTML = `
+        <h2 style="margin:0 0 6px;">🔎 正则表达式测试器</h2>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
+          ${[['IPv4', '\\b(?:\\d{1,3}\\.){3}\\d{1,3}\\b'], ['邮箱', '[\\w.-]+@[\\w.-]+\\.\\w+'], ['URL', 'https?://[^\\s]+']].map(([l, r]) => `<button type="button" class="btn small" data-rx="${r}">${l}</button>`).join('')}
+        </div>
+        <input id="rx-pat" value="\\b(?:\\d{1,3}\\.){3}\\d{1,3}\\b" class="mono" style="margin-bottom:8px;" />
+        <textarea id="rx-txt" rows="5" class="mono" placeholder="输入待匹配文本…">2026-12-30 client 10.0.0.12 requested /api/health from 192.168.1.5</textarea>
+        <div id="rx-out" class="ai-output" style="margin-top:8px;"></div>`;
+      const run = () => {
+        try {
+          const re = new RegExp(document.getElementById('rx-pat').value, 'g');
+          const matches = document.getElementById('rx-txt').value.match(re) || [];
+          document.getElementById('rx-out').textContent = matches.length ? `匹配 ${matches.length} 处：\n${matches.join('\n')}` : '无匹配结果';
+        } catch (e) {
+          document.getElementById('rx-out').textContent = '正则语法错误：' + e.message;
+        }
+      };
+      document.getElementById('rx-pat').addEventListener('input', run);
+      document.getElementById('rx-txt').addEventListener('input', run);
+      el.querySelectorAll('[data-rx]').forEach((b) => (b.onclick = () => { document.getElementById('rx-pat').value = b.dataset.rx; run(); }));
+      run();
+    }
+  }
+
+  renderShell();
+})();

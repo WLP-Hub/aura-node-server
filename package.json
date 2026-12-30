@@ -10,6 +10,6 @@
   "scripts": {
     "start": "node --experimental-sqlite src/server.mjs",
     "dev": "node --experimental-sqlite --watch src/server.mjs",
-    "check": "node --check src/config.mjs && node --check src/security.mjs && node --check src/markdown.mjs && node --check src/db.mjs && node --check src/services/monitor.mjs && node --check src/services/ai.mjs && node --check src/services/webhook.mjs && node --check src/services/stats.mjs && node --check src/services/scheduler.mjs && node --check src/services/audit.mjs && node --check src/services/s3.mjs && node --check src/services/configGen.mjs && node --check src/services/metrics.mjs && node --check src/templates/pages.mjs && node --check src/server.mjs && node --check public/js/admin.js && node --check public/sw.js"
+    "check": "node --check src/config.mjs && node --check src/security.mjs && node --check src/markdown.mjs && node --check src/db.mjs && node --check src/services/monitor.mjs && node --check src/services/ai.mjs && node --check src/services/webhook.mjs && node --check src/services/stats.mjs && node --check src/services/scheduler.mjs && node --check src/services/audit.mjs && node --check src/services/s3.mjs && node --check src/services/configGen.mjs && node --check src/services/metrics.mjs && node --check src/templates/pages.mjs && node --check src/server.mjs && node --check public/js/admin.js && node --check public/js/tools.js && node --check public/sw.js"
   }
 }
