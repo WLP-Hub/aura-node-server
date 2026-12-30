@@ -131,6 +131,7 @@
   const TABS = [
     { id: 'overview', label: '📊 概览' },
     { id: 'stats', label: '📈 统计大屏' },
+    { id: 'containers', label: '🐳 容器管理' },
     { id: 'posts', label: '📝 文章' },
     { id: 'taxonomy', label: '🗂 分类/专栏' },
     { id: 'comments', label: '💬 评论/友链' },
@@ -223,6 +224,7 @@
     try {
       if (tab === 'overview') await renderOverview(body);
       else if (tab === 'stats') await renderStats(body);
+      else if (tab === 'containers') await renderContainers(body);
       else if (tab === 'posts') await renderPosts(body);
       else if (tab === 'taxonomy') await renderTaxonomy(body);
       else if (tab === 'comments') await renderCommentsAndLinks(body);
@@ -411,6 +413,97 @@
           ${(st.slowUrls || []).map((s) => `<div style="display:flex;justify-content:space-between;padding:4px 0;font-size:12px;gap:8px;"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(s.url)}</span><span class="mono">${s.avg_ms}ms</span></div>`).join('') || '<span class="muted small">暂无数据</span>'}
         </div>
       </div>`;
+  }
+
+  async function renderContainers(el) {
+    const data = await api('/api/admin/containers');
+    const list = data.containers || [];
+    const running = list.filter((c) => c.state === 'running').length;
+    el.innerHTML = `
+      <div class="card" style="padding:14px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
+          <div>
+            <h3 style="margin:0;">🐳 Docker 容器管理</h3>
+            <div class="muted small">运行中 <strong>${running}</strong> / 总计 <strong>${list.length}</strong> · 每次操作均记录操作审计日志</div>
+          </div>
+          <div style="display:flex;gap:8px;">
+            <a class="btn small" href="http://${esc(location.hostname)}:8081/" target="_blank">打开监控大屏 ↗</a>
+            <button type="button" class="btn btn-primary small" id="btn-ct-refresh">刷新列表</button>
+          </div>
+        </div>
+        <div style="overflow-x:auto;">
+          <table style="width:100%;border-collapse:collapse;font-size:13px;">
+            <thead><tr style="text-align:left;border-bottom:1px solid rgba(148,163,184,.25);"><th>容器名 / ID</th><th>状态</th><th>CPU %</th><th>内存</th><th>网络 RX/TX</th><th>端口</th><th>操作</th></tr></thead>
+            <tbody>
+              ${list.map((c) => `
+                <tr style="border-bottom:1px solid rgba(148,163,184,.12);">
+                  <td style="padding:8px 4px;">
+                    <strong>${esc(c.name)}</strong>
+                    <div class="muted mono" style="font-size:11px;">${esc(c.id)} · ${esc(c.image)}</div>
+                  </td>
+                  <td style="color:${c.state === 'running' ? '#10b981' : '#f59e0b'};font-weight:600;white-space:nowrap;">${esc(c.status || c.state)}</td>
+                  <td>${Number(c.cpuPct || 0).toFixed(2)}%</td>
+                  <td style="white-space:nowrap;">${fmtBytes(c.memBytes || 0)}</td>
+                  <td class="small muted" style="white-space:nowrap;">${fmtBytes(c.rxBytes || 0)} / ${fmtBytes(c.txBytes || 0)}</td>
+                  <td class="small mono">${esc((c.ports || []).join(', ') || '-')}</td>
+                  <td style="white-space:nowrap;">
+                    ${c.state === 'running'
+                      ? `<button class="btn small" data-ct-act="restart" data-ct-id="${esc(c.name)}">重启</button> <button class="btn small" data-ct-act="stop" data-ct-id="${esc(c.name)}" style="color:#ef4444;">停止</button>`
+                      : `<button class="btn btn-primary small" data-ct-act="start" data-ct-id="${esc(c.name)}">启动</button>`}
+                    <button class="btn small" data-ct-logs="${esc(c.name)}">日志</button>
+                  </td>
+                </tr>`).join('') || '<tr><td colspan="7" class="muted" style="padding:12px;">暂无容器</td></tr>'}
+            </tbody>
+          </table>
+        </div>
+      </div>`;
+    document.getElementById('btn-ct-refresh').onclick = () => switchTab('containers');
+    el.querySelectorAll('[data-ct-act]').forEach((b) => {
+      b.onclick = async () => {
+        const cid = b.dataset.ctId;
+        const act = b.dataset.ctAct;
+        const actZh = act === 'start' ? '启动' : act === 'stop' ? '停止' : '重启';
+        const warn = cid === 'aura-node-server' && act !== 'start' ? '\n⚠️ 注意：这是本站点主容器，停止/重启期间后台会短暂断开！' : '';
+        if (!confirm(`确认${actZh}容器「${cid}」？${warn}`)) return;
+        try {
+          const r = await api(`/api/admin/containers/${encodeURIComponent(cid)}/${act}`, {
+            method: 'POST',
+            body: JSON.stringify({ confirmed: true }),
+          });
+          toast(r.message || `已${actZh}`, 'ok');
+          setTimeout(() => switchTab('containers'), 600);
+        } catch (err) {
+          toast(err.message, 'err');
+        }
+      };
+    });
+    el.querySelectorAll('[data-ct-logs]').forEach((b) => {
+      b.onclick = async () => {
+        const cid = b.dataset.ctLogs;
+        const res = await api(`/api/admin/containers/${encodeURIComponent(cid)}/logs?tail=150`);
+        const old = document.getElementById('ct-log-modal');
+        if (old) old.remove();
+        const modal = document.createElement('div');
+        modal.id = 'ct-log-modal';
+        modal.className = 'search-modal';
+        modal.innerHTML = `
+          <div class="search-dialog card" style="max-width:860px;text-align:left;">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px;">
+              <strong class="small">📜 容器日志 · <span class="mono">${esc(cid)}</span>（最近 150 行）</strong>
+              <div style="display:flex;gap:6px;">
+                <button type="button" class="btn small" id="cl-copy">复制日志</button>
+                <button type="button" class="btn small btn-primary" id="cl-close">关闭</button>
+              </div>
+            </div>
+            <div class="code-viewer"><pre style="max-height:60vh;white-space:pre-wrap;">${esc(res.logs || '暂无日志输出')}</pre></div>
+          </div>`;
+        document.body.appendChild(modal);
+        const close = () => modal.remove();
+        modal.addEventListener('click', (e) => { if (e.target === modal) close(); });
+        document.getElementById('cl-close').onclick = close;
+        document.getElementById('cl-copy').onclick = () => window.auraCopy(res.logs || '', '已复制容器日志 ✓');
+      };
+    });
   }
 
   async function renderPosts(el) {

@@ -2,17 +2,24 @@ import http from 'node:http';
 
 const PORT = Number(process.env.PORT) || 8080;
 const DOCKER_SOCK = process.env.DOCKER_SOCK || '/var/run/docker.sock';
+const ADMIN_TOKEN = (process.env.CONTAINER_ADMIN_TOKEN || '').trim();
 
-function dockerGet(path) {
+function dockerRequest(path, method = 'GET', raw = false) {
   return new Promise((resolve, reject) => {
-    const req = http.request({ socketPath: DOCKER_SOCK, path, method: 'GET', timeout: 4000 }, (res) => {
+    const req = http.request({ socketPath: DOCKER_SOCK, path, method, timeout: 15000 }, (res) => {
       const chunks = [];
       res.on('data', (c) => chunks.push(c));
       res.on('end', () => {
+        const buf = Buffer.concat(chunks);
+        if (raw) {
+          resolve({ status: res.statusCode, buf });
+          return;
+        }
+        const text = buf.toString('utf8');
         try {
-          resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
-        } catch (err) {
-          reject(err);
+          resolve({ status: res.statusCode, data: text ? JSON.parse(text) : {} });
+        } catch {
+          resolve({ status: res.statusCode, data: { message: text } });
         }
       });
     });
@@ -20,6 +27,25 @@ function dockerGet(path) {
     req.on('timeout', () => { req.destroy(new Error('docker socket timeout')); });
     req.end();
   });
+}
+
+/** 去除 Docker logs 多路复用 8 字节帧头，返回可读纯文本 */
+function demuxDockerLogs(buf) {
+  if (!buf || !buf.length) return '';
+  // 如果第一个字节是 0/1/2 且后续 3 字节为 0，则为 multiplexed stream
+  if (buf.length >= 8 && (buf[0] === 0 || buf[0] === 1 || buf[0] === 2) && buf[1] === 0 && buf[2] === 0 && buf[3] === 0) {
+    const out = [];
+    let off = 0;
+    while (off + 8 <= buf.length) {
+      const size = buf.readUInt32BE(off + 4);
+      off += 8;
+      if (off + size > buf.length) break;
+      out.push(buf.subarray(off, off + size).toString('utf8'));
+      off += size;
+    }
+    return out.join('');
+  }
+  return buf.toString('utf8');
 }
 
 function esc(s) {
@@ -35,18 +61,23 @@ function fmtBytes(b) {
 }
 
 async function collectContainers() {
-  const list = await dockerGet('/containers/json?all=1');
+  const res = await dockerRequest('/containers/json?all=1');
+  const list = res.data;
   if (!Array.isArray(list)) return [];
   const results = [];
   await Promise.all(
     list.map(async (c) => {
       const name = (c.Names?.[0] || c.Id.slice(0, 12)).replace(/^\//, '');
+      const ports = (c.Ports || [])
+        .map((p) => (p.PublicPort ? `${p.PublicPort}:${p.PrivatePort}` : `${p.PrivatePort}`))
+        .filter(Boolean);
       const base = {
         id: c.Id.slice(0, 12),
         name,
         image: c.Image,
         state: c.State,
         status: c.Status,
+        ports: [...new Set(ports)].slice(0, 4),
         cpuPct: 0,
         cpuTotalSec: 0,
         memBytes: 0,
@@ -56,7 +87,8 @@ async function collectContainers() {
       };
       if (c.State === 'running') {
         try {
-          const st = await dockerGet(`/containers/${c.Id}/stats?stream=false`);
+          const stRes = await dockerRequest(`/containers/${c.Id}/stats?stream=false`);
+          const st = stRes.data || {};
           const cpuDelta = (st.cpu_stats?.cpu_usage?.total_usage || 0) - (st.precpu_stats?.cpu_usage?.total_usage || 0);
           const sysDelta = (st.cpu_stats?.system_cpu_usage || 0) - (st.precpu_stats?.system_cpu_usage || 0);
           const cpus = st.cpu_stats?.online_cpus || st.cpu_stats?.cpu_usage?.percpu_usage?.length || 1;
@@ -151,14 +183,55 @@ function renderHtml(items) {
 </html>`;
 }
 
+function checkAuth(req) {
+  if (!ADMIN_TOKEN) return false;
+  const auth = String(req.headers.authorization || '');
+  return auth === `Bearer ${ADMIN_TOKEN}`;
+}
+
 const server = http.createServer(async (req, res) => {
-  const url = (req.url || '/').split('?')[0];
+  const parsed = new URL(req.url || '/', 'http://localhost');
+  const url = parsed.pathname;
+  const method = (req.method || 'GET').toUpperCase();
   try {
     if (url === '/healthz') {
       res.writeHead(200, { 'Content-Type': 'text/plain' });
       res.end('ok');
       return;
     }
+
+    // 受控容器管理接口（需 Bearer Token）
+    const actionMatch = url.match(/^\/api\/containers\/([a-zA-Z0-9._-]+)\/(start|stop|restart)$/);
+    if (method === 'POST' && actionMatch) {
+      if (!checkAuth(req)) {
+        res.writeHead(401, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: 'unauthorized' }));
+        return;
+      }
+      const [, id, action] = actionMatch;
+      const dRes = await dockerRequest(`/containers/${encodeURIComponent(id)}/${action}`, 'POST');
+      const ok = dRes.status === 204 || dRes.status === 304 || (dRes.status >= 200 && dRes.status < 300);
+      res.writeHead(ok ? 200 : 400, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ ok, status: dRes.status, message: ok ? `容器 ${id} 已执行 ${action}` : (dRes.data?.message || '操作失败') }));
+      return;
+    }
+
+    const logMatch = url.match(/^\/api\/containers\/([a-zA-Z0-9._-]+)\/logs$/);
+    if (method === 'GET' && logMatch) {
+      if (!checkAuth(req)) {
+        res.writeHead(401, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: 'unauthorized' }));
+        return;
+      }
+      const id = logMatch[1];
+      const tail = Math.min(500, Math.max(10, Number(parsed.searchParams.get('tail')) || 120));
+      const dRes = await dockerRequest(`/containers/${encodeURIComponent(id)}/logs?stdout=1&stderr=1&tail=${tail}`, 'GET', true);
+      const logs = demuxDockerLogs(dRes.buf);
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ ok: true, id, logs }));
+      return;
+    }
+
     const items = await collectContainers();
     if (url === '/metrics') {
       res.writeHead(200, { 'Content-Type': 'text/plain; version=0.0.4; charset=utf-8' });
@@ -167,7 +240,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (url === '/api/containers') {
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify({ containers: items }));
+      res.end(JSON.stringify({ containers: items, managementEnabled: Boolean(ADMIN_TOKEN) }));
       return;
     }
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
@@ -179,5 +252,5 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, '0.0.0.0', () => {
-  console.log(`container-exporter listening on :${PORT}`);
+  console.log(`container-exporter listening on :${PORT} (management=${Boolean(ADMIN_TOKEN)})`);
 });

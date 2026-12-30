@@ -36,6 +36,7 @@ services:
     environment:
       - PORT=8080
       - DOCKER_SOCK=/var/run/docker.sock
+      - CONTAINER_ADMIN_TOKEN=${CONTAINER_ADMIN_TOKEN:-aura-container-admin-local}
     volumes:
       - ./container-exporter.mjs:/app/container-exporter.mjs:ro
       - /var/run/docker.sock:/var/run/docker.sock:ro

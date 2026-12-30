@@ -1127,6 +1127,57 @@ async function handleRequest(req, res) {
         return finishLog();
       }
 
+      // 容器管理代理接口（经由受保护的 container-exporter，写操作强制 confirmed: true 与审计留痕）
+      const containerBase = () => `http://${(process.env.MONITOR_HOST || 'host.docker.internal').trim()}:8081`;
+      const containerToken = () => (process.env.CONTAINER_ADMIN_TOKEN || 'aura-container-admin-local').trim();
+      if (method === 'GET' && pathname === '/api/admin/containers') {
+        try {
+          const r = await fetch(`${containerBase()}/api/containers`, { signal: AbortSignal.timeout(6000) });
+          const data = await r.json();
+          bytesSent = sendJson(res, r.ok ? 200 : 502, data);
+        } catch (err) {
+          bytesSent = sendJson(res, 502, { error: '容器监控服务 (8081) 未启动或不可达', detail: err.message });
+        }
+        return finishLog();
+      }
+      const cLogMatch = pathname.match(/^\/api\/admin\/containers\/([a-zA-Z0-9._-]+)\/logs$/);
+      if (method === 'GET' && cLogMatch) {
+        const tail = Math.min(500, Math.max(10, Number(parsedUrl.searchParams.get('tail')) || 120));
+        try {
+          const r = await fetch(`${containerBase()}/api/containers/${encodeURIComponent(cLogMatch[1])}/logs?tail=${tail}`, {
+            headers: { Authorization: `Bearer ${containerToken()}` },
+            signal: AbortSignal.timeout(8000),
+          });
+          const data = await r.json();
+          bytesSent = sendJson(res, r.ok ? 200 : r.status, data);
+        } catch (err) {
+          bytesSent = sendJson(res, 502, { error: '获取容器日志失败：' + err.message });
+        }
+        return finishLog();
+      }
+      const cActMatch = pathname.match(/^\/api\/admin\/containers\/([a-zA-Z0-9._-]+)\/(start|stop|restart)$/);
+      if (method === 'POST' && cActMatch) {
+        const body = await readJsonBody(req);
+        if (body.confirmed !== true) {
+          bytesSent = sendJson(res, 400, { error: '容器启停/重启必须经过二次确认（confirmed: true）' });
+          return finishLog();
+        }
+        const [, cid, act] = cActMatch;
+        try {
+          const r = await fetch(`${containerBase()}/api/containers/${encodeURIComponent(cid)}/${act}`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${containerToken()}` },
+            signal: AbortSignal.timeout(15000),
+          });
+          const data = await r.json();
+          recordAuditLog({ operator: user.username, module: 'containers', action: act, status: r.ok ? 'success' : 'failed', detail: { cid, message: data.message }, ip });
+          bytesSent = sendJson(res, r.ok ? 200 : r.status, data);
+        } catch (err) {
+          bytesSent = sendJson(res, 502, { error: '容器操作失败：' + err.message });
+        }
+        return finishLog();
+      }
+
       // 书签导航 CRUD（/nav/）
       if (pathname === '/api/admin/bookmarks') {
         if (method === 'GET') {

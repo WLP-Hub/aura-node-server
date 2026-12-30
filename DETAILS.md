@@ -35,6 +35,7 @@
 
 ### 后台管理 API（`/api/admin/*`，均需管理员会话 Cookie）
 - **概览与监控**：`GET /overview`、`GET /status`、`GET /stats`、`GET /monitoring/probe`、`POST /monitoring/start`、`POST /monitoring/stop`
+- **容器管理（经 `container-exporter` 受控代理）**：`GET /containers`、`POST /containers/:id/(start|stop|restart)`、`GET /containers/:id/logs`
 - **文章管理**：`GET/POST /posts`、`GET/PUT/DELETE /posts/:id`、`GET /posts/:id/revisions`、`POST /posts/:id/revisions/:revId/restore`、`POST /posts/import`、`POST /posts/import-batch`、`GET /posts/:id/export`、`GET /posts/export-all`、`POST /markdown/preview`
 - **分类/专栏/标签/项目/单页/短链/书签**：`categories`、`series`、`tags`、`projects`、`pages`、`short-links`、`bookmarks`、`guestbook`
 - **安全与审计**：`GET /audit/score`、`POST /audit/media-scan`、`POST /audit/media-clean`、`GET /audit/seo`、`POST /audit/seo/apply`、`GET/POST/DELETE /ip-rules`、`GET/POST/PATCH/DELETE /alerts`
