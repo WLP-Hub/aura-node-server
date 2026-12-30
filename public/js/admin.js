@@ -1282,9 +1282,9 @@
               <th style="width:32px;"><input type="checkbox" id="pf-check-all" title="全选当前筛选结果" /></th>
               <th>标题</th>
               <th>分类 / 专栏</th>
-              <th>状态</th>
-              <th>阅读 / 点赞</th>
-              <th>操作</th>
+              <th style="white-space:nowrap;">状态</th>
+              <th style="white-space:nowrap;">阅读 / 点赞</th>
+              <th style="white-space:nowrap;">操作</th>
             </tr>
           </thead>
           <tbody id="pf-tbody"></tbody>

@@ -1027,3 +1027,15 @@ body {
   min-width: 0;
   flex: 1;
 }
+
+/* 全局防止徽章与表格表头文字竖向折行 */
+.badge {
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+table th,
+table td .badge {
+  white-space: nowrap;
+}

@@ -21,7 +21,6 @@ export function renderLayout({ title, description = '', settings = {}, activeNav
   const navItems = [
     { href: '/', label: '首页', en: 'Home' },
     { href: '/series/', label: '专栏', en: 'Series' },
-    { href: '/graph/', label: '图谱', en: 'Graph' },
     { href: '/archive/', label: '归档', en: 'Archive' },
     { href: '/bookmarks/', label: '收藏', en: 'Saved' },
     { href: '/links/', label: '友链', en: 'Links' },
@@ -47,7 +46,7 @@ export function renderLayout({ title, description = '', settings = {}, activeNav
   <link rel="alternate" type="application/rss+xml" title="${escapeHtml(siteTitle)}" href="/rss.xml" />
   <meta name="theme-color" content="#0b1020" media="(prefers-color-scheme: dark)" />
   <meta name="theme-color" content="#f4f6fb" media="(prefers-color-scheme: light)" />
-  <link rel="stylesheet" href="/css/app.css?v=20261230h" />
+  <link rel="stylesheet" href="/css/app.css?v=20261230i" />
   <script src="/js/md.js?v=20261230u"></script>
   <style>:root { --brand-indigo: ${escapeHtml(accent)}; }</style>
   <script>
@@ -193,7 +192,6 @@ export function renderLayout({ title, description = '', settings = {}, activeNav
       }
       var quickCmds = [
         { label: '📚 前往专栏文档', href: '/series/' },
-        { label: '🕸️ 打开知识图谱', href: '/graph/' },
         { label: '🔖 查看我的收藏与进度', href: '/bookmarks/' },
         { label: '🛠 打开 SRE 运维工具箱', href: '/tools/' },
         { label: '🤖 打开 AI 知识问答', href: '/qa/' },
@@ -1058,7 +1056,7 @@ export function renderAdminPage({ settings }) {
     settings,
     activeNav: '/admin/',
     bodyHtml,
-    extraScript: '<script src="/js/admin.js?v=20261230zip"></script>',
+    extraScript: '<script src="/js/admin.js?v=20261230clean"></script>',
   });
 }
 
@@ -1189,7 +1187,7 @@ export function renderSeriesPrintPage({ settings, series, posts }) {
 <head>
   <meta charset="UTF-8" />
   <title>${escapeHtml(series.name)} · 打印/PDF 合集</title>
-  <link rel="stylesheet" href="/css/app.css?v=20261230h" />
+  <link rel="stylesheet" href="/css/app.css?v=20261230i" />
   <style>
     @media print { .no-print { display: none !important; } body { background: #fff !important; color: #000 !important; } }
     body { padding: 28px; max-width: 900px; margin: 0 auto; background: #fff; color: #111; }

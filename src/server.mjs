@@ -43,7 +43,7 @@ import { getSystemStatus, markRequest } from './services/monitor.mjs';
 import { AI_PRESETS, callLLM, collectOpsContext, getAiTokenStats, hasLiveLLM, runKnowledgeQA, runOpsDiagnosis } from './services/ai.mjs';
 import { AI_TOOL_DEFS, executeAiTool, getAutonomyMode, runAIOpsAgent } from './services/aiAgent.mjs';
 import { IGNORE_IMPORT_DIRS, fallbackClassifyPost, resolveFolderRule } from './services/importRules.mjs';
-import { COMPOSE_TEMPLATES, buildKnowledgeGraph, checkSpamContent, checkSslCert, generatePostQuiz, getWeeklyTrendReport } from './services/v29.mjs';
+import { COMPOSE_TEMPLATES, checkSpamContent, checkSslCert, generatePostQuiz, getWeeklyTrendReport } from './services/v29.mjs';
 import { buildSearchSnippet, computeLineDiff } from './services/v30.mjs';
 import { buildZipBuffer } from './services/zip.mjs';
 import { sendWebhook } from './services/webhook.mjs';
@@ -60,7 +60,6 @@ import {
   renderBookmarksPage,
   renderCustomPage,
   renderErrorPage,
-  renderGraphPage,
   renderGuestbookPage,
   renderHomePage,
   renderLayout,
@@ -729,16 +728,8 @@ async function handleRequest(req, res) {
       return finishLog();
     }
 
-    if (method === 'GET' && (pathname === '/graph' || pathname === '/graph/')) {
-      bytesSent = sendHtml(res, 200, renderGraphPage({ settings }));
-      return finishLog();
-    }
     if (method === 'GET' && (pathname === '/bookmarks' || pathname === '/bookmarks/')) {
       bytesSent = sendHtml(res, 200, renderBookmarksPage({ settings }));
-      return finishLog();
-    }
-    if (method === 'GET' && pathname === '/api/graph') {
-      bytesSent = sendJson(res, 200, buildKnowledgeGraph());
       return finishLog();
     }
     const serPrintMatch = pathname.match(/^\/series\/([^/]+)\/print\/?$/);
