@@ -464,9 +464,13 @@ async function handleRequest(req, res) {
       const hotPosts = db
         .prepare(`SELECT slug, title, views FROM posts p WHERE ${publishedWhereSql('p')} ORDER BY views DESC LIMIT 6`)
         .all(nowIso);
+      const publishedPosts = db.prepare(`SELECT COUNT(*) AS c FROM posts p WHERE ${publishedWhereSql('p')}`).get(nowIso).c;
+      const totalViews = db.prepare('SELECT COALESCE(SUM(views), 0) AS s FROM posts').get().s;
       const stats = {
-        posts: db.prepare(`SELECT COUNT(*) AS c FROM posts p WHERE ${publishedWhereSql('p')}`).get(nowIso).c,
-        views: db.prepare('SELECT COALESCE(SUM(views), 0) AS s FROM posts').get().s,
+        posts: publishedPosts,
+        publishedPosts,
+        views: totalViews,
+        totalViews,
         comments: db.prepare("SELECT COUNT(*) AS c FROM comments WHERE status = 'approved'").get().c,
         categories: db.prepare('SELECT COUNT(*) AS c FROM categories').get().c,
       };
