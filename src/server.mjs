@@ -1,0 +1,2000 @@
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { CONFIG, ensureDirectories, localDateKey, localISO } from './config.mjs';
+import {
+  createBackupSnapshot,
+  getDB,
+  getPostTags,
+  getSettingsList,
+  getSettingsMap,
+  initDB,
+  listBackups,
+  pruneOldBackups,
+  pruneOldLogs,
+  recordAccessLog,
+  recordAuditLog,
+  restoreBackupSnapshot,
+  safeJsonParse,
+  setPostTags,
+  updateSettings,
+} from './db.mjs';
+import {
+  buildOtpAuthUrl,
+  escapeHtml,
+  generateSessionToken,
+  generateTotpSecret,
+  getClientIP,
+  hashPassword,
+  hashToken,
+  parseCookies,
+  RateLimiter,
+  safeJoin,
+  safeUrl,
+  slugify,
+  verifyPassword,
+  verifyTotpToken,
+} from './security.mjs';
+import { extractSummary, parseFrontmatter, renderMarkdown } from './markdown.mjs';
+import { getSystemStatus, markRequest } from './services/monitor.mjs';
+import { AI_PRESETS, callLLM, collectOpsContext, hasLiveLLM, runKnowledgeQA, runOpsDiagnosis } from './services/ai.mjs';
+import { sendWebhook } from './services/webhook.mjs';
+import { getDashboardStats } from './services/stats.mjs';
+import { generateAndSaveReport, startScheduler, stopScheduler } from './services/scheduler.mjs';
+import { cleanupOrphanUploads, runSecurityAudit, scanMediaAndLinks, scanSeoIssues } from './services/audit.mjs';
+import { testS3Connection, uploadFileToS3 } from './services/s3.mjs';
+import { generateDeployConfigs } from './services/configGen.mjs';
+import { collectMetricsSnapshot, renderPrometheusMetrics } from './services/metrics.mjs';
+import {
+  renderAboutPage,
+  renderAdminPage,
+  renderArchivePage,
+  renderCustomPage,
+  renderGuestbookPage,
+  renderHomePage,
+  renderLayout,
+  renderLinksPage,
+  renderPostPage,
+  renderQAPage,
+  renderSeriesPage,
+  renderToolsPage,
+  renderWikiPage,
+} from './templates/pages.mjs';
+
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.ico': 'image/x-icon',
+  '.xml': 'application/xml; charset=utf-8',
+  '.txt': 'text/plain; charset=utf-8',
+  '.woff2': 'font/woff2',
+};
+
+const UPLOAD_EXT_ALLOW = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg']);
+const loginLimiter = new RateLimiter(10, 10 * 60 * 1000);
+const commentLimiter = new RateLimiter(6, 60 * 1000);
+const qaLimiter = new RateLimiter(15, 60 * 1000);
+const linkLimiter = new RateLimiter(5, 10 * 60 * 1000);
+
+// 确保目录与数据库就绪
+ensureDirectories();
+initDB();
+
+/** 发送 JSON 响应 */
+function sendJson(res, status, data, extraHeaders = {}) {
+  const body = JSON.stringify(data);
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    ...extraHeaders,
+  });
+  res.end(body);
+  return Buffer.byteLength(body);
+}
+
+/** 发送 HTML 响应 */
+function sendHtml(res, status, html, extraHeaders = {}) {
+  res.writeHead(status, {
+    'Content-Type': 'text/html; charset=utf-8',
+    ...extraHeaders,
+  });
+  res.end(html);
+  return Buffer.byteLength(html);
+}
+
+/** 发送纯文本 / XML / CSV */
+function sendText(res, status, text, contentType = 'text/plain; charset=utf-8', extraHeaders = {}) {
+  res.writeHead(status, { 'Content-Type': contentType, ...extraHeaders });
+  res.end(text);
+  return Buffer.byteLength(text);
+}
+
+/** 读取请求体（带大小限制） */
+function readRawBody(req, maxBytes = CONFIG.maxBodyBytes) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on('data', (chunk) => {
+      total += chunk.length;
+      if (total > maxBytes) {
+        reject(Object.assign(new Error('请求体过大'), { status: 413 }));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    req.on('error', reject);
+  });
+}
+
+async function readJsonBody(req) {
+  const raw = await readRawBody(req);
+  if (!raw.trim()) return {};
+  try {
+    return JSON.parse(raw);
+  } catch {
+    throw Object.assign(new Error('无效的 JSON 请求体'), { status: 400 });
+  }
+}
+
+/** 静态文件托管（防目录穿越） */
+function serveStatic(res, baseDir, relPath, cacheControl = 'public, max-age=86400') {
+  const full = safeJoin(baseDir, relPath);
+  if (!full || !fs.existsSync(full)) return null;
+  const stat = fs.statSync(full);
+  if (!stat.isFile()) return null;
+  const ext = path.extname(full).toLowerCase();
+  const mime = MIME_TYPES[ext] || 'application/octet-stream';
+  const buf = fs.readFileSync(full);
+  res.writeHead(200, {
+    'Content-Type': mime,
+    'Content-Length': buf.length,
+    'Cache-Control': cacheControl,
+  });
+  res.end(buf);
+  return buf.length;
+}
+
+/** 检查 IP 是否被封禁 */
+function isIpBlocked(ip) {
+  if (!ip || ip === '127.0.0.1' || ip === '::1') return null;
+  const db = getDB();
+  const now = new Date().toISOString();
+  const row = db
+    .prepare(
+      `SELECT id, ip, reason, expires_at FROM ip_rules
+       WHERE ip = ? AND rule_type = 'block' AND (expires_at IS NULL OR expires_at = '' OR expires_at > ?)
+       LIMIT 1`
+    )
+    .get(ip, now);
+  return row || null;
+}
+
+/** 读取当前管理员会话 */
+function getSessionUser(req) {
+  const cookies = parseCookies(req);
+  const raw = cookies.aura_session;
+  if (!raw) return null;
+  const tokenHash = hashToken(raw);
+  const db = getDB();
+  const row = db
+    .prepare(
+      `SELECT s.token_hash, s.expires_at, u.id, u.username, u.role
+       FROM sessions s JOIN users u ON u.id = s.user_id
+       WHERE s.token_hash = ? LIMIT 1`
+    )
+    .get(tokenHash);
+  if (!row) return null;
+  if (row.expires_at < Date.now()) {
+    db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash);
+    return null;
+  }
+  return row;
+}
+
+/** 验证管理员权限，失败直接返回 401 */
+function requireAuth(req, res) {
+  const user = getSessionUser(req);
+  if (!user) {
+    sendJson(res, 401, { error: '未登录或会话已过期，请先登录管理后台' });
+    return null;
+  }
+  return user;
+}
+
+/** 计算文章解锁 Token（无状态 HMAC，仅用于单篇私密文章） */
+function makeUnlockToken(slug, passwordHash) {
+  return crypto.createHmac('sha256', CONFIG.sessionSecret).update(`${slug}:${passwordHash}`).digest('hex').slice(0, 32);
+}
+
+/** 判断文章是否已正式公开（包含定时发布判断） */
+function publishedWhereSql(alias = 'p') {
+  return `${alias}.status = 'published' AND (${alias}.publish_at IS NULL OR ${alias}.publish_at = '' OR ${alias}.publish_at <= ?)`;
+}
+
+/** 生成 CSV 单元格转义 */
+function csvCell(val) {
+  const s = String(val ?? '');
+  if (/[",\r\n]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
+  return s;
+}
+
+/** 构建 RSS 2.0 XML */
+function buildRssXml(settings, posts, origin) {
+  const title = settings['site.title'] || 'AURA NODE';
+  const desc = settings['site.description'] || '';
+  const items = posts
+    .map(
+      (p) => `
+    <item>
+      <title><![CDATA[${p.title}]]></title>
+      <link>${origin}/blog/${encodeURIComponent(p.slug)}/</link>
+      <guid>${origin}/blog/${encodeURIComponent(p.slug)}/</guid>
+      <pubDate>${new Date(p.publish_at || p.created_at).toUTCString()}</pubDate>
+      <description><![CDATA[${p.summary || ''}]]></description>
+    </item>`
+    )
+    .join('');
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title><![CDATA[${title}]]></title>
+    <link>${origin}/</link>
+    <description><![CDATA[${desc}]]></description>
+    <language>zh-CN</language>
+    ${items}
+  </channel>
+</rss>`;
+}
+
+/** 构建 Sitemap XML */
+function buildSitemapXml(posts, origin) {
+  const staticUrls = ['/', '/series/', '/archive/', '/links/', '/tools/', '/qa/', '/about/'];
+  const urls = [
+    ...staticUrls.map((u) => `<url><loc>${origin}${u}</loc><changefreq>weekly</changefreq></url>`),
+    ...posts.map(
+      (p) =>
+        `<url><loc>${origin}/blog/${encodeURIComponent(p.slug)}/</loc><lastmod>${String(p.updated_at || p.created_at).slice(0, 10)}</lastmod></url>`
+    ),
+  ];
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  ${urls.join('\n  ')}
+</urlset>`;
+}
+
+/** 构造 Cookie 字符串 */
+function formatCookie(name, value, maxAgeSec, httpOnly = true) {
+  const parts = [`${name}=${encodeURIComponent(value)}`, 'Path=/', 'SameSite=Lax', `Max-Age=${maxAgeSec}`];
+  if (httpOnly) parts.push('HttpOnly');
+  if (CONFIG.cookieSecure) parts.push('Secure');
+  return parts.join('; ');
+}
+
+/** 路由主处理函数 */
+async function handleRequest(req, res) {
+  const start = Date.now();
+  const ip = getClientIP(req);
+  const method = (req.method || 'GET').toUpperCase();
+  const parsedUrl = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+  const pathname = parsedUrl.pathname;
+  const referer = String(req.headers.referer || '-');
+  const ua = String(req.headers['user-agent'] || '-');
+
+  // 统一安全响应头
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+
+  markRequest();
+
+  let statusCode = 200;
+  let bytesSent = 0;
+
+  // 记录访问日志（静态图片/CSS/JS 不刷爆数据库）
+  const origWriteHead = res.writeHead.bind(res);
+  res.writeHead = (code, ...args) => {
+    statusCode = code;
+    return origWriteHead(code, ...args);
+  };
+  const finishLog = () => {
+    const isStaticAsset = /\.(css|js|mjs|svg|png|jpg|jpeg|gif|webp|ico|woff2)$/i.test(pathname);
+    if (isStaticAsset && statusCode < 400) return;
+    recordAccessLog({
+      ip,
+      method,
+      url: pathname + (parsedUrl.search || ''),
+      status: statusCode,
+      bytes: bytesSent,
+      latencyMs: Date.now() - start,
+      referer,
+      ua,
+    });
+    if (statusCode >= 500 && pathname !== '/api/admin/webhook/test') {
+      sendWebhook({
+        title: `服务端 5xx 告警 (${statusCode})`,
+        content: `路径: ${method} ${pathname}\nIP: ${ip}\n耗时: ${Date.now() - start}ms`,
+        level: 'error',
+      }).catch(() => {});
+    }
+  };
+
+  try {
+    // 1. 健康检查与监控端点（Prometheus / Zabbix，不受 IP 封禁影响）
+    if (method === 'GET' && pathname === '/api/health') {
+      const db = getDB();
+      db.prepare('SELECT 1').get();
+      bytesSent = sendJson(res, 200, { ok: true, status: 'up', time: localISO() });
+      return finishLog();
+    }
+    if (method === 'GET' && (pathname === '/metrics' || pathname === '/api/zabbix')) {
+      const needTok = (process.env.METRICS_TOKEN || '').trim();
+      if (needTok) {
+        const authHdr = String(req.headers.authorization || '');
+        const qTok = parsedUrl.searchParams.get('token') || '';
+        if (authHdr !== `Bearer ${needTok}` && qTok !== needTok) {
+          bytesSent = sendJson(res, 401, { error: 'metrics token required' });
+          return finishLog();
+        }
+      }
+      if (pathname === '/metrics') {
+        bytesSent = sendText(res, 200, renderPrometheusMetrics(), 'text/plain; version=0.0.4; charset=utf-8');
+      } else {
+        bytesSent = sendJson(res, 200, collectMetricsSnapshot());
+      }
+      return finishLog();
+    }
+
+    // 2. IP 封禁拦截
+    const blocked = isIpBlocked(ip);
+    if (blocked && !pathname.startsWith('/favicon') && pathname !== '/api/health') {
+      bytesSent = sendJson(res, 403, { error: '您的 IP 已被临时限制访问', reason: blocked.reason || '安全策略拦截' });
+      return finishLog();
+    }
+
+    // 3. 静态文件与上传文件托管
+    if (method === 'GET' || method === 'HEAD') {
+      if (pathname.startsWith('/uploads/')) {
+        const rel = pathname.slice('/uploads/'.length);
+        const sent = serveStatic(res, CONFIG.dirs.uploads, rel, 'public, max-age=604800');
+        if (sent !== null) {
+          bytesSent = sent;
+          return finishLog();
+        }
+      }
+      if (pathname !== '/' && !pathname.endsWith('/') && !pathname.startsWith('/api/') && !pathname.startsWith('/posts/')) {
+        const rel = pathname.replace(/^\/+/, '');
+        const sent = serveStatic(res, CONFIG.dirs.public, rel);
+        if (sent !== null) {
+          bytesSent = sent;
+          return finishLog();
+        }
+      }
+    }
+
+    const db = getDB();
+    const settings = getSettingsMap();
+    const nowIso = new Date().toISOString();
+    const origin = `${parsedUrl.protocol}//${req.headers.host || 'localhost'}`;
+
+    // 4. RSS & Sitemap
+    if (method === 'GET' && pathname === '/rss.xml') {
+      const posts = db
+        .prepare(`SELECT slug, title, summary, publish_at, created_at FROM posts p WHERE ${publishedWhereSql('p')} AND (password_hash IS NULL OR password_hash = '') ORDER BY COALESCE(publish_at, created_at) DESC LIMIT 30`)
+        .all(nowIso);
+      bytesSent = sendText(res, 200, buildRssXml(settings, posts, origin), 'application/xml; charset=utf-8');
+      return finishLog();
+    }
+    if (method === 'GET' && pathname === '/sitemap.xml') {
+      const posts = db
+        .prepare(`SELECT slug, updated_at, created_at FROM posts p WHERE ${publishedWhereSql('p')} AND (password_hash IS NULL OR password_hash = '') ORDER BY updated_at DESC`)
+        .all(nowIso);
+      bytesSent = sendText(res, 200, buildSitemapXml(posts, origin), 'application/xml; charset=utf-8');
+      return finishLog();
+    }
+
+    // 5. 前台 SSR 页面路由
+    if (method === 'GET' && pathname === '/') {
+      const q = (parsedUrl.searchParams.get('q') || '').trim();
+      const catSlug = (parsedUrl.searchParams.get('cat') || '').trim();
+      const tagSlug = (parsedUrl.searchParams.get('tag') || '').trim();
+      const pageSize = Math.max(1, Math.min(50, Number(settings['blog.pageSize']) || 10));
+      const page = Math.max(1, Number(parsedUrl.searchParams.get('page')) || 1);
+      const offset = (page - 1) * pageSize;
+
+      const conds = [publishedWhereSql('p')];
+      const params = [nowIso];
+      if (q) {
+        conds.push('(p.title LIKE ? OR p.summary LIKE ? OR p.content_md LIKE ?)');
+        params.push(`%${q}%`, `%${q}%`, `%${q}%`);
+      }
+      if (catSlug) {
+        conds.push('c.slug = ?');
+        params.push(catSlug);
+      }
+      if (tagSlug) {
+        conds.push('EXISTS (SELECT 1 FROM post_tags pt JOIN tags t ON t.id = pt.tag_id WHERE pt.post_id = p.id AND t.slug = ?)');
+        params.push(tagSlug);
+      }
+
+      const whereSql = conds.join(' AND ');
+      const totalRow = db
+        .prepare(`SELECT COUNT(*) AS c FROM posts p LEFT JOIN categories c ON c.id = p.category_id WHERE ${whereSql}`)
+        .get(...params);
+      const totalPages = Math.max(1, Math.ceil((totalRow?.c || 0) / pageSize));
+
+      const posts = db
+        .prepare(
+          `SELECT p.*, c.name AS category_name, c.slug AS category_slug, s.name AS series_name,
+                  (SELECT COUNT(*) FROM comments cm WHERE cm.post_id = p.id AND cm.status = 'approved') AS comment_count
+           FROM posts p
+           LEFT JOIN categories c ON c.id = p.category_id
+           LEFT JOIN series s ON s.id = p.series_id
+           WHERE ${whereSql}
+           ORDER BY p.is_pinned DESC, COALESCE(p.publish_at, p.created_at) DESC
+           LIMIT ? OFFSET ?`
+        )
+        .all(...params, pageSize, offset)
+        .map((p) => ({ ...p, tags: getPostTags(p.id) }));
+
+      const categories = db
+        .prepare(
+          `SELECT c.*, (SELECT COUNT(*) FROM posts p WHERE p.category_id = c.id AND ${publishedWhereSql('p')}) AS post_count
+           FROM categories c ORDER BY c.sort_order ASC, c.id ASC`
+        )
+        .all(nowIso);
+      const tags = db
+        .prepare(
+          `SELECT t.*, (SELECT COUNT(*) FROM post_tags pt JOIN posts p ON p.id = pt.post_id WHERE pt.tag_id = t.id AND ${publishedWhereSql('p')}) AS post_count
+           FROM tags t ORDER BY post_count DESC, t.name ASC LIMIT 30`
+        )
+        .all(nowIso);
+      const hotPosts = db
+        .prepare(`SELECT slug, title, views FROM posts p WHERE ${publishedWhereSql('p')} ORDER BY views DESC LIMIT 6`)
+        .all(nowIso);
+      const stats = {
+        posts: db.prepare(`SELECT COUNT(*) AS c FROM posts p WHERE ${publishedWhereSql('p')}`).get(nowIso).c,
+        views: db.prepare('SELECT COALESCE(SUM(views), 0) AS s FROM posts').get().s,
+        comments: db.prepare("SELECT COUNT(*) AS c FROM comments WHERE status = 'approved'").get().c,
+        categories: db.prepare('SELECT COUNT(*) AS c FROM categories').get().c,
+      };
+
+      bytesSent = sendHtml(
+        res,
+        200,
+        renderHomePage({
+          settings,
+          posts,
+          categories,
+          tags,
+          hotPosts,
+          stats,
+          query: q,
+          currentCat: catSlug,
+          currentTag: tagSlug,
+          page,
+          totalPages,
+        })
+      );
+      return finishLog();
+    }
+
+    // 文章详情与私密文章解锁（支持 GET/POST /posts/:slug）
+    const postMatch = pathname.match(/^\/(?:blog|posts)\/([^/]+)\/?$/);
+    if (postMatch && (method === 'GET' || method === 'POST')) {
+      const slug = decodeURIComponent(postMatch[1]);
+      const post = db
+        .prepare(
+          `SELECT p.*, c.name AS category_name, c.slug AS category_slug, s.name AS series_name, s.slug AS series_slug
+           FROM posts p
+           LEFT JOIN categories c ON c.id = p.category_id
+           LEFT JOIN series s ON s.id = p.series_id
+           WHERE p.slug = ? LIMIT 1`
+        )
+        .get(slug);
+
+      const sessionUser = getSessionUser(req);
+      const isVisible =
+        post &&
+        (sessionUser ||
+          (post.status === 'published' && (!post.publish_at || post.publish_at <= nowIso)));
+
+      if (!isVisible) {
+        bytesSent = sendHtml(
+          res,
+          404,
+          renderLayout({
+            title: '文章未找到',
+            settings,
+            bodyHtml: '<div class="card" style="text-align:center;padding:48px 20px;"><h1>404</h1><p class="muted">文章不存在或尚未发布。</p><a class="btn btn-primary" href="/">返回首页</a></div>',
+          })
+        );
+        return finishLog();
+      }
+
+      let locked = Boolean(post.password_hash);
+      let unlockError = '';
+      const cookies = parseCookies(req);
+      const expectedToken = locked ? makeUnlockToken(post.slug, post.password_hash) : '';
+      let extraHeaders = {};
+
+      if (locked && !sessionUser) {
+        if (cookies[`aura_unlock_${post.id}`] === expectedToken) {
+          locked = false;
+        } else if (method === 'POST') {
+          const raw = await readRawBody(req, 16 * 1024);
+          const form = new URLSearchParams(raw);
+          const pwd = String(form.get('password') || '');
+          if (verifyPassword(pwd, post.password_hash, post.password_salt)) {
+            locked = false;
+            extraHeaders = { 'Set-Cookie': formatCookie(`aura_unlock_${post.id}`, expectedToken, 86400) };
+          } else {
+            unlockError = '密码不正确，请重试';
+          }
+        }
+      } else {
+        locked = false;
+      }
+
+      if (!locked && method === 'GET') {
+        db.prepare('UPDATE posts SET views = views + 1 WHERE id = ?').run(post.id);
+        post.views += 1;
+      }
+
+      const tags = getPostTags(post.id);
+      const comments = locked
+        ? []
+        : db
+            .prepare("SELECT id, parent_id, nickname, website, content, created_at FROM comments WHERE post_id = ? AND status = 'approved' ORDER BY id ASC")
+            .all(post.id);
+      const prevPost = db
+        .prepare(`SELECT slug, title FROM posts p WHERE ${publishedWhereSql('p')} AND id < ? ORDER BY id DESC LIMIT 1`)
+        .get(nowIso, post.id);
+      const nextPost = db
+        .prepare(`SELECT slug, title FROM posts p WHERE ${publishedWhereSql('p')} AND id > ? ORDER BY id ASC LIMIT 1`)
+        .get(nowIso, post.id);
+      const seriesPosts = post.series_id
+        ? db
+            .prepare(`SELECT slug, title FROM posts p WHERE ${publishedWhereSql('p')} AND series_id = ? ORDER BY series_order ASC, id ASC`)
+            .all(nowIso, post.series_id)
+        : [];
+
+      bytesSent = sendHtml(
+        res,
+        200,
+        renderPostPage({ settings, post, tags, comments, locked, unlockError, prevPost, nextPost, seriesPosts }),
+        extraHeaders
+      );
+      return finishLog();
+    }
+
+    const wikiMatch = pathname.match(/^\/series\/([^/]+)\/?$/);
+    if (method === 'GET' && wikiMatch) {
+      const sSlug = decodeURIComponent(wikiMatch[1]);
+      const series = db.prepare('SELECT * FROM series WHERE slug = ? LIMIT 1').get(sSlug);
+      if (series) {
+        const posts = db
+          .prepare(`SELECT * FROM posts p WHERE ${publishedWhereSql('p')} AND series_id = ? ORDER BY series_order ASC, id ASC`)
+          .all(nowIso, series.id);
+        const wantSlug = (parsedUrl.searchParams.get('p') || '').trim();
+        const currentPost = (wantSlug && posts.find((p) => p.slug === wantSlug)) || posts[0] || null;
+        bytesSent = sendHtml(res, 200, renderWikiPage({ settings, series, posts, currentPost }));
+        return finishLog();
+      }
+    }
+
+    if (method === 'GET' && (pathname === '/series' || pathname === '/series/')) {
+      const seriesList = db.prepare('SELECT * FROM series ORDER BY sort_order ASC, id ASC').all().map((s) => ({
+        ...s,
+        posts: db
+          .prepare(`SELECT slug, title, created_at FROM posts p WHERE ${publishedWhereSql('p')} AND series_id = ? ORDER BY series_order ASC, id ASC`)
+          .all(nowIso, s.id),
+      }));
+      bytesSent = sendHtml(res, 200, renderSeriesPage({ settings, seriesList }));
+      return finishLog();
+    }
+
+    if (method === 'GET' && (pathname === '/archive' || pathname === '/archive/')) {
+      const rows = db
+        .prepare(`SELECT slug, title, publish_at, created_at, COALESCE(publish_at, created_at) AS pub_date, views FROM posts p WHERE ${publishedWhereSql('p')} ORDER BY pub_date DESC`)
+        .all(nowIso);
+      const groupedMap = {};
+      for (const r of rows) {
+        const year = String(r.pub_date || '').slice(0, 4) || '未分类';
+        if (!groupedMap[year]) groupedMap[year] = [];
+        groupedMap[year].push(r);
+      }
+      const grouped = Object.entries(groupedMap).sort((a, b) => b[0].localeCompare(a[0]));
+      bytesSent = sendHtml(res, 200, renderArchivePage({ settings, grouped }));
+      return finishLog();
+    }
+
+    if (method === 'GET' && (pathname === '/links' || pathname === '/links/')) {
+      const links = db.prepare("SELECT * FROM links WHERE status = 'approved' ORDER BY sort_order ASC, id ASC").all();
+      bytesSent = sendHtml(res, 200, renderLinksPage({ settings, links }));
+      return finishLog();
+    }
+
+    if (method === 'GET' && (pathname === '/tools' || pathname === '/tools/')) {
+      bytesSent = sendHtml(res, 200, renderToolsPage({ settings }));
+      return finishLog();
+    }
+
+    if (method === 'GET' && (pathname === '/qa' || pathname === '/qa/')) {
+      bytesSent = sendHtml(res, 200, renderQAPage({ settings }));
+      return finishLog();
+    }
+
+    if (method === 'GET' && (pathname === '/about' || pathname === '/about/')) {
+      const projects = db.prepare('SELECT * FROM projects ORDER BY sort_order ASC, id DESC').all();
+      bytesSent = sendHtml(res, 200, renderAboutPage({ settings, projects }));
+      return finishLog();
+    }
+
+    // 自定义单页 CMS（/p/:slug/）
+    const cpMatch = pathname.match(/^\/p\/([^/]+)\/?$/);
+    if (method === 'GET' && cpMatch) {
+      const cpSlug = decodeURIComponent(cpMatch[1]);
+      const page = db.prepare("SELECT * FROM custom_pages WHERE slug = ? AND status = 'published' LIMIT 1").get(cpSlug);
+      if (page) {
+        bytesSent = sendHtml(res, 200, renderCustomPage({ settings, page }));
+        return finishLog();
+      }
+    }
+
+    // 短链 302 跳转统计（/go/:code）
+    const goMatch = pathname.match(/^\/go\/([^/]+)\/?$/);
+    if (method === 'GET' && goMatch) {
+      const code = decodeURIComponent(goMatch[1]);
+      const row = db.prepare('SELECT * FROM short_links WHERE code = ? LIMIT 1').get(code);
+      if (row) {
+        db.prepare('UPDATE short_links SET clicks = clicks + 1 WHERE id = ?').run(row.id);
+        res.writeHead(302, { Location: safeUrl(row.target_url) });
+        res.end();
+        return finishLog();
+      }
+    }
+
+    // 访客留言板
+    if (method === 'GET' && (pathname === '/guestbook' || pathname === '/guestbook/')) {
+      const entries = db.prepare("SELECT * FROM guestbook WHERE status = 'approved' ORDER BY id DESC LIMIT 100").all();
+      bytesSent = sendHtml(res, 200, renderGuestbookPage({ settings, entries }));
+      return finishLog();
+    }
+    if (method === 'POST' && pathname === '/api/guestbook') {
+      const body = await readJsonBody(req);
+      if (settings['blog.commentCaptcha'] !== 'false') {
+        const capTok = String(body.captcha_token || '');
+        const capAns = String(body.captcha_answer || '').trim();
+        const [expStr, sig] = capTok.split('.');
+        const exp = Number(expStr);
+        if (!exp || !sig || exp < Date.now() || !/^\d+$/.test(capAns)) {
+          bytesSent = sendJson(res, 400, { error: '请填写有效的算术验证码' });
+          return finishLog();
+        }
+        const expectedSig = crypto.createHmac('sha256', CONFIG.sessionSecret).update(`${Number(capAns)}:${exp}`).digest('hex').slice(0, 24);
+        if (sig !== expectedSig) {
+          bytesSent = sendJson(res, 400, { error: '验证码答案不正确' });
+          return finishLog();
+        }
+      }
+      const nickname = String(body.nickname || '').trim().slice(0, 40);
+      const website = String(body.website || '').trim().slice(0, 120);
+      const content = String(body.content || '').trim().slice(0, 1000);
+      if (!nickname || !content) {
+        bytesSent = sendJson(res, 400, { error: '昵称和留言内容不能为空' });
+        return finishLog();
+      }
+      db.prepare('INSERT INTO guestbook (nickname, website, content, status, ip, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(
+        nickname, website ? safeUrl(website) : '', content, 'approved', ip, localISO()
+      );
+      bytesSent = sendJson(res, 201, { ok: true });
+      return finishLog();
+    }
+
+    if (method === 'GET' && pathname === '/api/search') {
+      const q = (parsedUrl.searchParams.get('q') || '').trim().slice(0, 80);
+      if (!q) {
+        bytesSent = sendJson(res, 200, { results: [] });
+        return finishLog();
+      }
+      const results = db
+        .prepare(
+          `SELECT slug, title, summary, views, COALESCE(publish_at, created_at) AS pub_date
+           FROM posts p
+           WHERE ${publishedWhereSql('p')} AND (p.title LIKE ? OR p.summary LIKE ? OR p.content_md LIKE ?)
+           ORDER BY p.is_pinned DESC, pub_date DESC
+           LIMIT 12`
+        )
+        .all(nowIso, `%${q}%`, `%${q}%`, `%${q}%`);
+      bytesSent = sendJson(res, 200, { results });
+      return finishLog();
+    }
+
+    if (method === 'GET' && (pathname === '/admin' || pathname === '/admin/')) {
+      bytesSent = sendHtml(res, 200, renderAdminPage({ settings }));
+      return finishLog();
+    }
+
+    // 6. 公开交互 API
+    const likeMatch = pathname.match(/^\/api\/posts\/([^/]+)\/(like|favorite)$/);
+    if (method === 'POST' && likeMatch) {
+      const slug = decodeURIComponent(likeMatch[1]);
+      const action = likeMatch[2];
+      const post = db.prepare('SELECT id, likes, favorites FROM posts WHERE slug = ?').get(slug);
+      if (!post) {
+        bytesSent = sendJson(res, 404, { error: '文章不存在' });
+        return finishLog();
+      }
+      if (action === 'like') {
+        db.prepare('UPDATE posts SET likes = likes + 1 WHERE id = ?').run(post.id);
+        bytesSent = sendJson(res, 200, { likes: post.likes + 1 });
+      } else {
+        db.prepare('UPDATE posts SET favorites = favorites + 1 WHERE id = ?').run(post.id);
+        bytesSent = sendJson(res, 200, { favorites: post.favorites + 1 });
+      }
+      return finishLog();
+    }
+
+    // 轻量无状态算术验证码（防评论灌水）
+    if (method === 'GET' && pathname === '/api/captcha') {
+      const a = 1 + Math.floor(Math.random() * 9);
+      const b = 1 + Math.floor(Math.random() * 9);
+      const exp = Date.now() + 10 * 60 * 1000;
+      const sig = crypto.createHmac('sha256', CONFIG.sessionSecret).update(`${a + b}:${exp}`).digest('hex').slice(0, 24);
+      bytesSent = sendJson(res, 200, { question: `${a} + ${b}`, token: `${exp}.${sig}` });
+      return finishLog();
+    }
+
+    const commentMatch = pathname.match(/^\/api\/posts\/([^/]+)\/comments$/);
+    if (method === 'POST' && commentMatch) {
+      if (settings['blog.allowComments'] === 'false') {
+        bytesSent = sendJson(res, 403, { error: '评论功能已关闭' });
+        return finishLog();
+      }
+      if (!commentLimiter.check(ip).allowed) {
+        bytesSent = sendJson(res, 429, { error: '评论过于频繁，请稍后再试' });
+        return finishLog();
+      }
+      const slug = decodeURIComponent(commentMatch[1]);
+      const post = db.prepare('SELECT id, title FROM posts WHERE slug = ?').get(slug);
+      if (!post) {
+        bytesSent = sendJson(res, 404, { error: '文章不存在' });
+        return finishLog();
+      }
+      const body = await readJsonBody(req);
+      // 校验算术验证码（若已开启）
+      if (settings['blog.commentCaptcha'] !== 'false') {
+        const capTok = String(body.captcha_token || '');
+        const capAns = String(body.captcha_answer || '').trim();
+        const [expStr, sig] = capTok.split('.');
+        const exp = Number(expStr);
+        if (!exp || !sig || exp < Date.now() || !/^\d+$/.test(capAns)) {
+          bytesSent = sendJson(res, 400, { error: '请填写有效的算术验证码' });
+          return finishLog();
+        }
+        const expectedSig = crypto.createHmac('sha256', CONFIG.sessionSecret).update(`${Number(capAns)}:${exp}`).digest('hex').slice(0, 24);
+        if (sig !== expectedSig) {
+          bytesSent = sendJson(res, 400, { error: '验证码答案不正确，请重试' });
+          return finishLog();
+        }
+      }
+      const parentId = body.parent_id ? Number(body.parent_id) : null;
+      const nickname = String(body.nickname || '').trim().slice(0, 40);
+      const email = String(body.email || '').trim().slice(0, 80);
+      const website = String(body.website || '').trim().slice(0, 120);
+      const content = String(body.content || '').trim().slice(0, 2000);
+      if (!nickname || !content) {
+        bytesSent = sendJson(res, 400, { error: '昵称和评论内容不能为空' });
+        return finishLog();
+      }
+      const needAudit = settings['blog.commentAudit'] === 'true';
+      const spamHit = /(casino|博彩|代开发票|加微信|办证)/i.test(content);
+      const status = needAudit || spamHit ? 'pending' : 'approved';
+      db.prepare(
+        'INSERT INTO comments (post_id, parent_id, nickname, email, website, content, status, ip, ua, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+      ).run(post.id, parentId, nickname, email, website ? safeUrl(website) : '', content, status, ip, ua.slice(0, 240), localISO());
+      if (settings['webhook.onComment'] === 'true') {
+        sendWebhook({
+          title: `新评论：${post.title}`,
+          content: `作者：${nickname}\n状态：${status}\n内容：${content.slice(0, 180)}`,
+          level: 'info',
+        }).catch(() => {});
+      }
+      bytesSent = sendJson(res, 201, { ok: true, status });
+      return finishLog();
+    }
+
+    if (method === 'POST' && pathname === '/api/links/apply') {
+      if (settings['blog.allowFriendApply'] === 'false') {
+        bytesSent = sendJson(res, 403, { error: '友链自助申请已关闭' });
+        return finishLog();
+      }
+      if (!linkLimiter.check(ip).allowed) {
+        bytesSent = sendJson(res, 429, { error: '提交过于频繁，请稍后再试' });
+        return finishLog();
+      }
+      const body = await readJsonBody(req);
+      const name = String(body.name || '').trim().slice(0, 40);
+      const url = safeUrl(String(body.url || '').trim());
+      const category = String(body.category || '技术博客').trim().slice(0, 30);
+      const description = String(body.description || '').trim().slice(0, 120);
+      if (!name || !url || url === '#') {
+        bytesSent = sendJson(res, 400, { error: '站点名称与合法链接不能为空' });
+        return finishLog();
+      }
+      db.prepare('INSERT INTO links (name, url, description, category, status, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(
+        name,
+        url,
+        description,
+        category,
+        'pending',
+        localISO()
+      );
+      bytesSent = sendJson(res, 201, { ok: true, message: '已提交，等待审核' });
+      return finishLog();
+    }
+
+    if (method === 'POST' && pathname === '/api/ai/qa') {
+      if (!qaLimiter.check(ip).allowed) {
+        bytesSent = sendJson(res, 429, { error: '提问过于频繁，请稍候再试' });
+        return finishLog();
+      }
+      const body = await readJsonBody(req);
+      const question = String(body.question || '').trim().slice(0, 500);
+      if (!question) {
+        bytesSent = sendJson(res, 400, { error: '问题不能为空' });
+        return finishLog();
+      }
+      const result = await runKnowledgeQA(question);
+      // 附带站内引用溯源文章（最多 5 篇）并记录问答日志用于选题分析
+      const kw = question.replace(/[^\p{L}\p{N}\s]+/gu, ' ').split(/\s+/).filter((w) => w.length >= 2).slice(0, 4);
+      let sources = [];
+      if (kw.length) {
+        const conds = kw.map(() => '(p.title LIKE ? OR p.summary LIKE ? OR p.content_md LIKE ?)').join(' OR ');
+        const params = kw.flatMap((w) => [`%${w}%`, `%${w}%`, `%${w}%`]);
+        sources = db
+          .prepare(`SELECT slug, title, summary FROM posts p WHERE ${publishedWhereSql('p')} AND (${conds}) LIMIT 5`)
+          .all(nowIso, ...params);
+      }
+      try {
+        db.prepare('INSERT INTO qa_logs (question, mode, matched_count, ip, created_at) VALUES (?, ?, ?, ?, ?)').run(
+          question, result.mode || 'offline', sources.length, ip, localISO()
+        );
+      } catch { /* ignore */ }
+      bytesSent = sendJson(res, 200, { ...result, sources });
+      return finishLog();
+    }
+
+    // 7. 管理员认证 API
+    if (method === 'POST' && pathname === '/api/auth/login') {
+      if (!loginLimiter.check(ip).allowed) {
+        bytesSent = sendJson(res, 429, { error: '登录尝试过于频繁，请 10 分钟后再试' });
+        return finishLog();
+      }
+      const body = await readJsonBody(req);
+      const username = String(body.username || '').trim();
+      const password = String(body.password || '');
+      const user = db.prepare('SELECT * FROM users WHERE username = ? LIMIT 1').get(username);
+      if (!user || !verifyPassword(password, user.password_hash, user.salt)) {
+        recordAuditLog({ operator: username || '-', module: 'auth', action: 'login', status: 'failed', reason: '用户名或密码错误', ip });
+        bytesSent = sendJson(res, 401, { error: '用户名或密码错误' });
+        return finishLog();
+      }
+      // 2FA TOTP 二次验证
+      if (settings['security.totpEnabled'] === 'true' && settings['security.totpSecret']) {
+        const totpCode = String(body.totp || '').trim();
+        if (!totpCode) {
+          bytesSent = sendJson(res, 401, { error: '请输入 6 位 2FA 动态口令', requiresTotp: true });
+          return finishLog();
+        }
+        if (!verifyTotpToken(settings['security.totpSecret'], totpCode)) {
+          recordAuditLog({ operator: username, module: 'auth', action: 'login_totp', status: 'failed', reason: '动态口令错误', ip });
+          bytesSent = sendJson(res, 401, { error: '2FA 动态口令不正确或已过期', requiresTotp: true });
+          return finishLog();
+        }
+      }
+      const token = generateSessionToken();
+      const tokenHash = hashToken(token);
+      db.prepare('INSERT INTO sessions (token_hash, user_id, ip, ua, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(
+        tokenHash,
+        user.id,
+        ip,
+        ua.slice(0, 240),
+        Date.now() + CONFIG.sessionTtlMs,
+        localISO()
+      );
+      db.prepare('UPDATE users SET last_login_at = ? WHERE id = ?').run(localISO(), user.id);
+      recordAuditLog({ operator: user.username, module: 'auth', action: 'login', status: 'success', ip });
+      bytesSent = sendJson(
+        res,
+        200,
+        { ok: true, user: { id: user.id, username: user.username, role: user.role } },
+        { 'Set-Cookie': formatCookie('aura_session', token, Math.floor(CONFIG.sessionTtlMs / 1000)) }
+      );
+      return finishLog();
+    }
+
+    if (method === 'POST' && pathname === '/api/auth/logout') {
+      const cookies = parseCookies(req);
+      if (cookies.aura_session) {
+        db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(hashToken(cookies.aura_session));
+      }
+      bytesSent = sendJson(res, 200, { ok: true }, { 'Set-Cookie': formatCookie('aura_session', '', 0) });
+      return finishLog();
+    }
+
+    if (method === 'GET' && pathname === '/api/auth/me') {
+      const user = getSessionUser(req);
+      bytesSent = sendJson(res, 200, { authenticated: Boolean(user), user: user ? { id: user.id, username: user.username, role: user.role } : null });
+      return finishLog();
+    }
+
+    // 8. 管理员后台受保护 API
+    if (pathname.startsWith('/api/admin/') || pathname === '/api/auth/password') {
+      const user = requireAuth(req, res);
+      if (!user) return finishLog();
+
+      if (method === 'POST' && pathname === '/api/auth/password') {
+        const body = await readJsonBody(req);
+        const oldPwd = String(body.oldPassword || '');
+        const newPwd = String(body.newPassword || '');
+        if (newPwd.length < 8) {
+          bytesSent = sendJson(res, 400, { error: '新密码长度至少为 8 位' });
+          return finishLog();
+        }
+        const row = db.prepare('SELECT * FROM users WHERE id = ?').get(user.id);
+        if (!verifyPassword(oldPwd, row.password_hash, row.salt)) {
+          bytesSent = sendJson(res, 400, { error: '当前密码不正确' });
+          return finishLog();
+        }
+        const { hash, salt } = hashPassword(newPwd);
+        db.prepare('UPDATE users SET password_hash = ?, salt = ? WHERE id = ?').run(hash, salt, user.id);
+        recordAuditLog({ operator: user.username, module: 'auth', action: 'change_password', ip });
+        bytesSent = sendJson(res, 200, { ok: true });
+        return finishLog();
+      }
+
+      if (method === 'GET' && pathname === '/api/admin/overview') {
+        const today = localDateKey();
+        const status = getSystemStatus();
+        const summary = {
+          posts: db.prepare('SELECT COUNT(*) AS c FROM posts').get().c,
+          published: db.prepare("SELECT COUNT(*) AS c FROM posts WHERE status = 'published'").get().c,
+          drafts: db.prepare("SELECT COUNT(*) AS c FROM posts WHERE status = 'draft'").get().c,
+          views: db.prepare('SELECT COALESCE(SUM(views), 0) AS s FROM posts').get().s,
+          commentsPending: db.prepare("SELECT COUNT(*) AS c FROM comments WHERE status = 'pending'").get().c,
+          linksPending: db.prepare("SELECT COUNT(*) AS c FROM links WHERE status = 'pending'").get().c,
+          todayPV: db.prepare('SELECT COUNT(*) AS c FROM access_logs WHERE date_key = ?').get(today).c,
+          todayErrors: db.prepare('SELECT COUNT(*) AS c FROM access_logs WHERE date_key = ? AND status >= 400').get(today).c,
+          aiMode: hasLiveLLM() ? 'live' : 'offline-rules',
+        };
+        const recentAudit = db.prepare('SELECT * FROM audit_logs ORDER BY id DESC LIMIT 10').all();
+        const dailyTrend = db
+          .prepare('SELECT date_key, COUNT(*) AS pv, SUM(CASE WHEN status >= 400 THEN 1 ELSE 0 END) AS errs FROM access_logs GROUP BY date_key ORDER BY date_key DESC LIMIT 14')
+          .all()
+          .reverse();
+        bytesSent = sendJson(res, 200, { summary, status, recentAudit, dailyTrend });
+        return finishLog();
+      }
+
+      if (method === 'GET' && pathname === '/api/admin/status') {
+        bytesSent = sendJson(res, 200, getSystemStatus());
+        return finishLog();
+      }
+
+      // 统计大屏数据
+      if (method === 'GET' && pathname === '/api/admin/stats') {
+        bytesSent = sendJson(res, 200, getDashboardStats());
+        return finishLog();
+      }
+
+      // Markdown 服务端精确预览（与前台渲染 100% 一致）
+      if (method === 'POST' && pathname === '/api/admin/markdown/preview') {
+        const body = await readJsonBody(req);
+        const rendered = renderMarkdown(String(body.content_md || ''));
+        bytesSent = sendJson(res, 200, { html: rendered.html, toc: rendered.toc });
+        return finishLog();
+      }
+
+      // 2FA TOTP 绑定与管理
+      if (method === 'GET' && pathname === '/api/admin/auth/totp/status') {
+        bytesSent = sendJson(res, 200, { enabled: settings['security.totpEnabled'] === 'true' });
+        return finishLog();
+      }
+      if (method === 'POST' && pathname === '/api/admin/auth/totp/setup') {
+        const secret = generateTotpSecret();
+        const issuer = settings['site.title'] || 'AURA NODE';
+        const otpauth = buildOtpAuthUrl(user.username, issuer, secret);
+        bytesSent = sendJson(res, 200, { secret, otpauth });
+        return finishLog();
+      }
+      if (method === 'POST' && pathname === '/api/admin/auth/totp/enable') {
+        const body = await readJsonBody(req);
+        const secret = String(body.secret || '').trim();
+        const code = String(body.code || '').trim();
+        if (!secret || !verifyTotpToken(secret, code)) {
+          bytesSent = sendJson(res, 400, { error: '6 位动态口令校验失败，请确认手机时间准确后重试' });
+          return finishLog();
+        }
+        updateSettings({ 'security.totpEnabled': 'true', 'security.totpSecret': secret });
+        recordAuditLog({ operator: user.username, module: 'security', action: 'enable_totp', ip });
+        bytesSent = sendJson(res, 200, { ok: true, enabled: true });
+        return finishLog();
+      }
+      if (method === 'POST' && pathname === '/api/admin/auth/totp/disable') {
+        updateSettings({ 'security.totpEnabled': 'false', 'security.totpSecret': '' });
+        recordAuditLog({ operator: user.username, module: 'security', action: 'disable_totp', ip });
+        bytesSent = sendJson(res, 200, { ok: true, enabled: false });
+        return finishLog();
+      }
+
+      // 文章 CRUD
+      if (method === 'GET' && pathname === '/api/admin/posts') {
+        const q = (parsedUrl.searchParams.get('q') || '').trim();
+        const rows = q
+          ? db
+              .prepare(
+                `SELECT p.*, c.name AS category_name, s.name AS series_name
+                 FROM posts p LEFT JOIN categories c ON c.id = p.category_id LEFT JOIN series s ON s.id = p.series_id
+                 WHERE p.title LIKE ? OR p.slug LIKE ? ORDER BY p.id DESC`
+              )
+              .all(`%${q}%`, `%${q}%`)
+          : db
+              .prepare(
+                `SELECT p.*, c.name AS category_name, s.name AS series_name
+                 FROM posts p LEFT JOIN categories c ON c.id = p.category_id LEFT JOIN series s ON s.id = p.series_id
+                 ORDER BY p.is_pinned DESC, p.id DESC`
+              )
+              .all();
+        const posts = rows.map((p) => {
+          const { password_hash, password_salt, ...rest } = p;
+          return { ...rest, is_locked: Boolean(password_hash), tags: getPostTags(p.id) };
+        });
+        bytesSent = sendJson(res, 200, { posts });
+        return finishLog();
+      }
+
+      if (method === 'POST' && pathname === '/api/admin/posts') {
+        const body = await readJsonBody(req);
+        const title = String(body.title || '').trim();
+        if (!title) {
+          bytesSent = sendJson(res, 400, { error: '文章标题不能为空' });
+          return finishLog();
+        }
+        let slug = slugify(body.slug || title);
+        if (!slug) slug = `post-${Date.now()}`;
+        if (db.prepare('SELECT id FROM posts WHERE slug = ?').get(slug)) {
+          slug = `${slug}-${Date.now().toString(36).slice(-4)}`;
+        }
+        const contentMd = String(body.content_md || '');
+        const summary = String(body.summary || '').trim() || extractSummary(contentMd);
+        const status = ['published', 'draft', 'archived'].includes(body.status) ? body.status : 'published';
+        const isPinned = body.is_pinned ? 1 : 0;
+        const categoryId = body.category_id ? Number(body.category_id) : null;
+        const seriesId = body.series_id ? Number(body.series_id) : null;
+        const seriesOrder = Number(body.series_order) || 0;
+        const publishAt = body.publish_at ? String(body.publish_at).trim() : null;
+        const coverUrl = body.cover_url ? safeUrl(String(body.cover_url).trim()) : '';
+        let pwdHash = '';
+        let pwdSalt = '';
+        if (body.password && String(body.password).trim()) {
+          const resPwd = hashPassword(String(body.password).trim());
+          pwdHash = resPwd.hash;
+          pwdSalt = resPwd.salt;
+        }
+        const now = localISO();
+        const info = db
+          .prepare(
+            `INSERT INTO posts (slug, title, summary, content_md, cover_url, category_id, series_id, series_order, status, is_pinned, password_hash, password_salt, publish_at, author_id, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          )
+          .run(slug, title, summary, contentMd, coverUrl === '#' ? '' : coverUrl, categoryId, seriesId, seriesOrder, status, isPinned, pwdHash, pwdSalt, publishAt, user.id, now, now);
+        const postId = Number(info.lastInsertRowid);
+        const tagList = Array.isArray(body.tags) ? body.tags : String(body.tags || '').split(/[,，]/);
+        setPostTags(postId, tagList);
+        db.prepare('INSERT INTO post_revisions (post_id, title, content_md, summary, editor, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(postId, title, contentMd, summary, user.username, now);
+        recordAuditLog({ operator: user.username, module: 'posts', action: 'create', detail: { postId, slug, title }, ip });
+        bytesSent = sendJson(res, 201, { ok: true, id: postId, slug });
+        return finishLog();
+      }
+
+      if (method === 'POST' && pathname === '/api/admin/posts/import') {
+        const body = await readJsonBody(req);
+        const raw = String(body.markdown || '');
+        if (!raw.trim()) {
+          bytesSent = sendJson(res, 400, { error: 'Markdown 内容不能为空' });
+          return finishLog();
+        }
+        const { data: meta, body: content } = parseFrontmatter(raw);
+        const title = String(meta.title || body.title || '导入文章').trim();
+        let slug = slugify(meta.slug || title);
+        if (db.prepare('SELECT id FROM posts WHERE slug = ?').get(slug)) {
+          slug = `${slug}-${Date.now().toString(36).slice(-4)}`;
+        }
+        const summary = String(meta.description || meta.summary || extractSummary(content));
+        const now = localISO();
+        const info = db
+          .prepare('INSERT INTO posts (slug, title, summary, content_md, status, author_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+          .run(slug, title, summary, content, 'draft', user.id, now, now);
+        const postId = Number(info.lastInsertRowid);
+        const tags = Array.isArray(meta.tags) ? meta.tags : meta.tags ? [meta.tags] : [];
+        setPostTags(postId, tags);
+        recordAuditLog({ operator: user.username, module: 'posts', action: 'import_markdown', detail: { postId, slug }, ip });
+        bytesSent = sendJson(res, 201, { ok: true, id: postId, slug, title });
+        return finishLog();
+      }
+
+      // 批量导入 Markdown 与全站导出
+      if (method === 'POST' && pathname === '/api/admin/posts/import-batch') {
+        const body = await readJsonBody(req);
+        const items = Array.isArray(body.files) ? body.files : [];
+        if (!items.length) {
+          bytesSent = sendJson(res, 400, { error: '未提供待导入文件' });
+          return finishLog();
+        }
+        const imported = [];
+        const now = localISO();
+        for (const it of items.slice(0, 100)) {
+          const raw = String(it.markdown || '');
+          if (!raw.trim()) continue;
+          const { data: meta, body: content } = parseFrontmatter(raw);
+          const fallbackName = String(it.filename || 'import').replace(/\.md$/i, '');
+          const title = String(meta.title || fallbackName).trim();
+          let slug = slugify(meta.slug || title);
+          if (db.prepare('SELECT id FROM posts WHERE slug = ?').get(slug)) {
+            slug = `${slug}-${Date.now().toString(36).slice(-4)}-${imported.length}`;
+          }
+          const summary = String(meta.description || meta.summary || extractSummary(content));
+          let categoryId = null;
+          if (meta.categories || meta.category) {
+            const catName = String(Array.isArray(meta.categories) ? meta.categories[0] : (meta.categories || meta.category)).trim();
+            if (catName) {
+              const cRow = db.prepare('SELECT id FROM categories WHERE name = ?').get(catName);
+              if (cRow) categoryId = cRow.id;
+              else {
+                const cInfo = db.prepare('INSERT INTO categories (name, slug, description) VALUES (?, ?, ?)').run(catName, slugify(catName), '');
+                categoryId = Number(cInfo.lastInsertRowid);
+              }
+            }
+          }
+          const info = db
+            .prepare('INSERT INTO posts (slug, title, summary, content_md, category_id, status, author_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+            .run(slug, title, summary, content, categoryId, body.publishImmediately ? 'published' : 'draft', user.id, now, now);
+          const postId = Number(info.lastInsertRowid);
+          const tags = Array.isArray(meta.tags) ? meta.tags : meta.tags ? [meta.tags] : [];
+          setPostTags(postId, tags);
+          imported.push({ id: postId, slug, title });
+        }
+        recordAuditLog({ operator: user.username, module: 'posts', action: 'import_batch', detail: { count: imported.length }, ip });
+        bytesSent = sendJson(res, 201, { ok: true, count: imported.length, imported });
+        return finishLog();
+      }
+
+      if (method === 'GET' && pathname === '/api/admin/posts/export-all') {
+        const all = db.prepare('SELECT * FROM posts ORDER BY id ASC').all().map((p) => {
+          const tags = getPostTags(p.id).map((t) => t.name);
+          const { password_hash, password_salt, ...rest } = p;
+          return {
+            ...rest,
+            tags,
+            markdown: `---\ntitle: "${p.title.replace(/"/g, '\\"')}"\nslug: "${p.slug}"\ndate: "${p.created_at}"\ntags: [${tags.map((t) => `"${t}"`).join(', ')}]\nsummary: "${(p.summary || '').replace(/"/g, '\\"')}"\n---\n\n${p.content_md}`,
+          };
+        });
+        recordAuditLog({ operator: user.username, module: 'posts', action: 'export_all', detail: { count: all.length }, ip });
+        bytesSent = sendText(res, 200, JSON.stringify({ exportedAt: localISO(), count: all.length, posts: all }, null, 2), 'application/json; charset=utf-8', {
+          'Content-Disposition': `attachment; filename="aura-posts-${localDateKey()}.json"`,
+        });
+        return finishLog();
+      }
+
+      const revRestoreMatch = pathname.match(/^\/api\/admin\/posts\/(\d+)\/revisions\/(\d+)\/restore$/);
+      if (method === 'POST' && revRestoreMatch) {
+        const postId = Number(revRestoreMatch[1]);
+        const revId = Number(revRestoreMatch[2]);
+        const rev = db.prepare('SELECT * FROM post_revisions WHERE id = ? AND post_id = ?').get(revId, postId);
+        if (!rev) {
+          bytesSent = sendJson(res, 404, { error: '历史版本不存在' });
+          return finishLog();
+        }
+        const now = localISO();
+        db.prepare('UPDATE posts SET title=?, content_md=?, summary=?, updated_at=? WHERE id=?').run(rev.title, rev.content_md, rev.summary, now, postId);
+        db.prepare('INSERT INTO post_revisions (post_id, title, content_md, summary, editor, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(postId, rev.title, rev.content_md, rev.summary, `${user.username}(回滚)`, now);
+        recordAuditLog({ operator: user.username, module: 'posts', action: 'restore_revision', detail: { postId, revId }, ip });
+        bytesSent = sendJson(res, 200, { ok: true, title: rev.title });
+        return finishLog();
+      }
+
+      const adminPostMatch = pathname.match(/^\/api\/admin\/posts\/(\d+)(\/(revisions|export))?$/);
+      if (adminPostMatch) {
+        const postId = Number(adminPostMatch[1]);
+        const sub = adminPostMatch[3];
+        const existing = db.prepare('SELECT * FROM posts WHERE id = ?').get(postId);
+        if (!existing) {
+          bytesSent = sendJson(res, 404, { error: '文章不存在' });
+          return finishLog();
+        }
+        if (method === 'GET' && sub === 'revisions') {
+          const revisions = db.prepare('SELECT * FROM post_revisions WHERE post_id = ? ORDER BY id DESC LIMIT 20').all(postId);
+          bytesSent = sendJson(res, 200, { revisions });
+          return finishLog();
+        }
+        if (method === 'GET' && sub === 'export') {
+          const tags = getPostTags(postId).map((t) => t.name);
+          const md = `---\ntitle: "${existing.title.replace(/"/g, '\\"')}"\nslug: "${existing.slug}"\ndate: "${existing.created_at}"\ntags: [${tags.map((t) => `"${t}"`).join(', ')}]\nsummary: "${(existing.summary || '').replace(/"/g, '\\"')}"\n---\n\n${existing.content_md}`;
+          bytesSent = sendText(res, 200, md, 'text/markdown; charset=utf-8', {
+            'Content-Disposition': `attachment; filename="${existing.slug}.md"`,
+          });
+          return finishLog();
+        }
+        if (method === 'GET') {
+          const { password_hash, password_salt, ...rest } = existing;
+          bytesSent = sendJson(res, 200, { post: { ...rest, is_locked: Boolean(password_hash), tags: getPostTags(postId) } });
+          return finishLog();
+        }
+        if (method === 'PUT') {
+          const body = await readJsonBody(req);
+          const title = String(body.title ?? existing.title).trim();
+          const contentMd = String(body.content_md ?? existing.content_md);
+          const summary = String(body.summary ?? existing.summary).trim() || extractSummary(contentMd);
+          const slug = body.slug ? slugify(body.slug) : existing.slug;
+          const status = ['published', 'draft', 'archived'].includes(body.status) ? body.status : existing.status;
+          const isPinned = body.is_pinned != null ? (body.is_pinned ? 1 : 0) : existing.is_pinned;
+          const categoryId = body.category_id !== undefined ? (body.category_id ? Number(body.category_id) : null) : existing.category_id;
+          const seriesId = body.series_id !== undefined ? (body.series_id ? Number(body.series_id) : null) : existing.series_id;
+          const seriesOrder = body.series_order !== undefined ? Number(body.series_order) || 0 : existing.series_order;
+          const publishAt = body.publish_at !== undefined ? (body.publish_at ? String(body.publish_at).trim() : null) : existing.publish_at;
+          const coverUrl = body.cover_url !== undefined ? (body.cover_url ? safeUrl(String(body.cover_url).trim()) : '') : existing.cover_url;
+          let pwdHash = existing.password_hash;
+          let pwdSalt = existing.password_salt;
+          if (body.clear_password) {
+            pwdHash = '';
+            pwdSalt = '';
+          } else if (body.password && String(body.password).trim()) {
+            const resPwd = hashPassword(String(body.password).trim());
+            pwdHash = resPwd.hash;
+            pwdSalt = resPwd.salt;
+          }
+          const now = localISO();
+          db.prepare(
+            `UPDATE posts SET slug=?, title=?, summary=?, content_md=?, cover_url=?, category_id=?, series_id=?, series_order=?, status=?, is_pinned=?, password_hash=?, password_salt=?, publish_at=?, updated_at=? WHERE id=?`
+          ).run(slug, title, summary, contentMd, coverUrl === '#' ? '' : coverUrl, categoryId, seriesId, seriesOrder, status, isPinned, pwdHash, pwdSalt, publishAt, now, postId);
+          if (body.tags !== undefined) {
+            const tagList = Array.isArray(body.tags) ? body.tags : String(body.tags || '').split(/[,，]/);
+            setPostTags(postId, tagList);
+          }
+          db.prepare('INSERT INTO post_revisions (post_id, title, content_md, summary, editor, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(postId, title, contentMd, summary, user.username, now);
+          recordAuditLog({ operator: user.username, module: 'posts', action: 'update', detail: { postId, title }, ip });
+          bytesSent = sendJson(res, 200, { ok: true, id: postId, slug });
+          return finishLog();
+        }
+        if (method === 'DELETE') {
+          db.prepare('DELETE FROM posts WHERE id = ?').run(postId);
+          recordAuditLog({ operator: user.username, module: 'posts', action: 'delete', detail: { postId, title: existing.title }, ip });
+          bytesSent = sendJson(res, 200, { ok: true });
+          return finishLog();
+        }
+      }
+
+      // 分类 / 专栏 / 标签
+      if (pathname === '/api/admin/categories') {
+        if (method === 'GET') {
+          bytesSent = sendJson(res, 200, { categories: db.prepare('SELECT * FROM categories ORDER BY sort_order ASC, id ASC').all() });
+          return finishLog();
+        }
+        if (method === 'POST') {
+          const body = await readJsonBody(req);
+          const name = String(body.name || '').trim();
+          if (!name) return sendJson(res, 400, { error: '分类名不能为空' });
+          const slug = slugify(body.slug || name);
+          db.prepare('INSERT OR REPLACE INTO categories (name, slug, description, sort_order) VALUES (?, ?, ?, ?)').run(name, slug, String(body.description || ''), Number(body.sort_order) || 0);
+          recordAuditLog({ operator: user.username, module: 'categories', action: 'upsert', detail: { name, slug }, ip });
+          bytesSent = sendJson(res, 201, { ok: true });
+          return finishLog();
+        }
+      }
+      const catDel = pathname.match(/^\/api\/admin\/categories\/(\d+)$/);
+      if (method === 'DELETE' && catDel) {
+        db.prepare('DELETE FROM categories WHERE id = ?').run(Number(catDel[1]));
+        recordAuditLog({ operator: user.username, module: 'categories', action: 'delete', detail: { id: catDel[1] }, ip });
+        bytesSent = sendJson(res, 200, { ok: true });
+        return finishLog();
+      }
+
+      if (pathname === '/api/admin/series') {
+        if (method === 'GET') {
+          bytesSent = sendJson(res, 200, { series: db.prepare('SELECT * FROM series ORDER BY sort_order ASC, id ASC').all() });
+          return finishLog();
+        }
+        if (method === 'POST') {
+          const body = await readJsonBody(req);
+          const name = String(body.name || '').trim();
+          if (!name) return sendJson(res, 400, { error: '专栏名不能为空' });
+          const slug = slugify(body.slug || name);
+          db.prepare('INSERT OR REPLACE INTO series (name, slug, description, sort_order) VALUES (?, ?, ?, ?)').run(name, slug, String(body.description || ''), Number(body.sort_order) || 0);
+          recordAuditLog({ operator: user.username, module: 'series', action: 'upsert', detail: { name, slug }, ip });
+          bytesSent = sendJson(res, 201, { ok: true });
+          return finishLog();
+        }
+      }
+      const serDel = pathname.match(/^\/api\/admin\/series\/(\d+)$/);
+      if (method === 'DELETE' && serDel) {
+        db.prepare('DELETE FROM series WHERE id = ?').run(Number(serDel[1]));
+        recordAuditLog({ operator: user.username, module: 'series', action: 'delete', detail: { id: serDel[1] }, ip });
+        bytesSent = sendJson(res, 200, { ok: true });
+        return finishLog();
+      }
+
+      if (method === 'GET' && pathname === '/api/admin/tags') {
+        bytesSent = sendJson(res, 200, { tags: db.prepare('SELECT * FROM tags ORDER BY id DESC').all() });
+        return finishLog();
+      }
+      const tagDel = pathname.match(/^\/api\/admin\/tags\/(\d+)$/);
+      if (method === 'DELETE' && tagDel) {
+        db.prepare('DELETE FROM tags WHERE id = ?').run(Number(tagDel[1]));
+        bytesSent = sendJson(res, 200, { ok: true });
+        return finishLog();
+      }
+
+      // 评论管理
+      if (method === 'GET' && pathname === '/api/admin/comments') {
+        const statusFilter = (parsedUrl.searchParams.get('status') || '').trim();
+        const rows = statusFilter
+          ? db.prepare('SELECT c.*, p.title AS post_title, p.slug AS post_slug FROM comments c JOIN posts p ON p.id = c.post_id WHERE c.status = ? ORDER BY c.id DESC LIMIT 200').all(statusFilter)
+          : db.prepare('SELECT c.*, p.title AS post_title, p.slug AS post_slug FROM comments c JOIN posts p ON p.id = c.post_id ORDER BY c.id DESC LIMIT 200').all();
+        bytesSent = sendJson(res, 200, { comments: rows });
+        return finishLog();
+      }
+      const cmMatch = pathname.match(/^\/api\/admin\/comments\/(\d+)$/);
+      if (cmMatch) {
+        const id = Number(cmMatch[1]);
+        if (method === 'PATCH') {
+          const body = await readJsonBody(req);
+          const status = ['approved', 'pending', 'rejected'].includes(body.status) ? body.status : 'approved';
+          db.prepare('UPDATE comments SET status = ? WHERE id = ?').run(status, id);
+          recordAuditLog({ operator: user.username, module: 'comments', action: 'moderate', detail: { id, status }, ip });
+          bytesSent = sendJson(res, 200, { ok: true });
+          return finishLog();
+        }
+        if (method === 'DELETE') {
+          db.prepare('DELETE FROM comments WHERE id = ?').run(id);
+          recordAuditLog({ operator: user.username, module: 'comments', action: 'delete', detail: { id }, ip });
+          bytesSent = sendJson(res, 200, { ok: true });
+          return finishLog();
+        }
+      }
+
+      // 友链管理
+      if (pathname === '/api/admin/links') {
+        if (method === 'GET') {
+          bytesSent = sendJson(res, 200, { links: db.prepare('SELECT * FROM links ORDER BY sort_order ASC, id DESC').all() });
+          return finishLog();
+        }
+        if (method === 'POST') {
+          const body = await readJsonBody(req);
+          const name = String(body.name || '').trim();
+          const url = safeUrl(String(body.url || '').trim());
+          if (!name || url === '#') return sendJson(res, 400, { error: '名称和合法链接不能为空' });
+          db.prepare('INSERT INTO links (name, url, description, category, status, sort_order, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(
+            name, url, String(body.description || ''), String(body.category || '技术博客'), body.status || 'approved', Number(body.sort_order) || 0, localISO()
+          );
+          recordAuditLog({ operator: user.username, module: 'links', action: 'create', detail: { name, url }, ip });
+          bytesSent = sendJson(res, 201, { ok: true });
+          return finishLog();
+        }
+      }
+      const lkMatch = pathname.match(/^\/api\/admin\/links\/(\d+)$/);
+      if (lkMatch) {
+        const id = Number(lkMatch[1]);
+        if (method === 'PATCH') {
+          const body = await readJsonBody(req);
+          const status = ['approved', 'pending', 'rejected'].includes(body.status) ? body.status : 'approved';
+          db.prepare('UPDATE links SET status = ? WHERE id = ?').run(status, id);
+          recordAuditLog({ operator: user.username, module: 'links', action: 'moderate', detail: { id, status }, ip });
+          bytesSent = sendJson(res, 200, { ok: true });
+          return finishLog();
+        }
+        if (method === 'DELETE') {
+          db.prepare('DELETE FROM links WHERE id = ?').run(id);
+          recordAuditLog({ operator: user.username, module: 'links', action: 'delete', detail: { id }, ip });
+          bytesSent = sendJson(res, 200, { ok: true });
+          return finishLog();
+        }
+      }
+
+      // 媒体上传（Base64 JSON）
+      if (pathname === '/api/admin/uploads') {
+        if (method === 'GET') {
+          const files = fs.existsSync(CONFIG.dirs.uploads)
+            ? fs.readdirSync(CONFIG.dirs.uploads).map((name) => {
+                const st = fs.statSync(path.join(CONFIG.dirs.uploads, name));
+                return { name, url: `/uploads/${name}`, sizeBytes: st.size, mtime: st.mtime.toISOString() };
+              })
+            : [];
+          bytesSent = sendJson(res, 200, { files });
+          return finishLog();
+        }
+        if (method === 'POST') {
+          const body = await readJsonBody(req);
+          const origName = String(body.filename || 'upload.png');
+          const ext = path.extname(origName).toLowerCase();
+          if (!UPLOAD_EXT_ALLOW.has(ext)) {
+            bytesSent = sendJson(res, 400, { error: '仅支持 png/jpg/jpeg/gif/webp/svg 图片' });
+            return finishLog();
+          }
+          const b64 = String(body.dataBase64 || '').replace(/^data:[^;]+;base64,/, '');
+          const buf = Buffer.from(b64, 'base64');
+          if (!buf.length || buf.length > CONFIG.maxUploadBytes) {
+            bytesSent = sendJson(res, 400, { error: '图片为空或超过上传大小限制' });
+            return finishLog();
+          }
+          const safeName = `${Date.now()}-${crypto.randomBytes(4).toString('hex')}${ext}`;
+          fs.writeFileSync(path.join(CONFIG.dirs.uploads, safeName), buf);
+          recordAuditLog({ operator: user.username, module: 'uploads', action: 'upload', detail: { safeName, size: buf.length }, ip });
+          bytesSent = sendJson(res, 201, { ok: true, name: safeName, url: `/uploads/${safeName}` });
+          return finishLog();
+        }
+      }
+
+      // 日志查询与导出
+      if (method === 'GET' && pathname === '/api/admin/logs/access') {
+        const limit = Math.min(500, Math.max(10, Number(parsedUrl.searchParams.get('limit')) || 100));
+        const statusMin = Number(parsedUrl.searchParams.get('statusMin')) || 0;
+        const q = (parsedUrl.searchParams.get('q') || '').trim();
+        const conds = ['1=1'];
+        const params = [];
+        if (statusMin > 0) {
+          conds.push('status >= ?');
+          params.push(statusMin);
+        }
+        if (q) {
+          conds.push('(ip LIKE ? OR url LIKE ? OR ua LIKE ?)');
+          params.push(`%${q}%`, `%${q}%`, `%${q}%`);
+        }
+        const logs = db.prepare(`SELECT * FROM access_logs WHERE ${conds.join(' AND ')} ORDER BY id DESC LIMIT ?`).all(...params, limit);
+        bytesSent = sendJson(res, 200, { logs });
+        return finishLog();
+      }
+
+      if (method === 'GET' && pathname === '/api/admin/logs/audit') {
+        const limit = Math.min(500, Math.max(10, Number(parsedUrl.searchParams.get('limit')) || 100));
+        const logs = db.prepare('SELECT * FROM audit_logs ORDER BY id DESC LIMIT ?').all(limit);
+        bytesSent = sendJson(res, 200, { logs });
+        return finishLog();
+      }
+
+      if (method === 'GET' && pathname === '/api/admin/logs/export') {
+        const type = parsedUrl.searchParams.get('type') === 'audit' ? 'audit' : 'access';
+        const format = parsedUrl.searchParams.get('format') === 'json' ? 'json' : 'csv';
+        const rows = db.prepare(`SELECT * FROM ${type === 'audit' ? 'audit_logs' : 'access_logs'} ORDER BY id DESC LIMIT 2000`).all();
+        if (format === 'json') {
+          bytesSent = sendText(res, 200, JSON.stringify(rows, null, 2), 'application/json; charset=utf-8', {
+            'Content-Disposition': `attachment; filename="${type}-logs.json"`,
+          });
+        } else {
+          const headers = rows.length ? Object.keys(rows[0]) : ['id', 'time'];
+          const csv = [headers.join(','), ...rows.map((r) => headers.map((h) => csvCell(r[h])).join(','))].join('\n');
+          bytesSent = sendText(res, 200, csv, 'text/csv; charset=utf-8', {
+            'Content-Disposition': `attachment; filename="${type}-logs.csv"`,
+          });
+        }
+        return finishLog();
+      }
+
+      // IP 封禁规则
+      if (pathname === '/api/admin/ip-rules') {
+        if (method === 'GET') {
+          bytesSent = sendJson(res, 200, { rules: db.prepare('SELECT * FROM ip_rules ORDER BY id DESC').all() });
+          return finishLog();
+        }
+        if (method === 'POST') {
+          const body = await readJsonBody(req);
+          const targetIp = String(body.ip || '').trim();
+          if (!targetIp) return sendJson(res, 400, { error: 'IP 地址不能为空' });
+          const hours = Number(body.hours) || 0;
+          const expiresAt = hours > 0 ? new Date(Date.now() + hours * 3600 * 1000).toISOString() : '';
+          db.prepare('INSERT OR REPLACE INTO ip_rules (ip, rule_type, reason, expires_at, created_at) VALUES (?, ?, ?, ?, ?)').run(
+            targetIp, 'block', String(body.reason || '管理员手动封禁'), expiresAt, localISO()
+          );
+          recordAuditLog({ operator: user.username, module: 'security', action: 'block_ip', detail: { targetIp, hours }, ip });
+          bytesSent = sendJson(res, 201, { ok: true });
+          return finishLog();
+        }
+      }
+      const ruleDel = pathname.match(/^\/api\/admin\/ip-rules\/(\d+)$/);
+      if (method === 'DELETE' && ruleDel) {
+        db.prepare('DELETE FROM ip_rules WHERE id = ?').run(Number(ruleDel[1]));
+        recordAuditLog({ operator: user.username, module: 'security', action: 'unblock_ip', detail: { id: ruleDel[1] }, ip });
+        bytesSent = sendJson(res, 200, { ok: true });
+        return finishLog();
+      }
+
+      // 备份管理与一键恢复
+      // 安全体检评分 / 死链与孤儿图片巡检 / SEO 旧文体检
+      if (method === 'GET' && pathname === '/api/admin/audit/score') {
+        bytesSent = sendJson(res, 200, runSecurityAudit());
+        return finishLog();
+      }
+      if (method === 'POST' && pathname === '/api/admin/audit/media-scan') {
+        bytesSent = sendJson(res, 200, scanMediaAndLinks());
+        return finishLog();
+      }
+      if (method === 'POST' && pathname === '/api/admin/audit/media-clean') {
+        const body = await readJsonBody(req);
+        if (body.confirmed !== true) return sendJson(res, 400, { error: '清理图片需要二次确认' });
+        const result = cleanupOrphanUploads(Array.isArray(body.names) ? body.names : []);
+        recordAuditLog({ operator: user.username, module: 'audit', action: 'clean_orphan_uploads', detail: result, ip });
+        bytesSent = sendJson(res, 200, { ok: true, ...result });
+        return finishLog();
+      }
+      if (method === 'GET' && pathname === '/api/admin/audit/seo') {
+        bytesSent = sendJson(res, 200, scanSeoIssues());
+        return finishLog();
+      }
+      if (method === 'POST' && pathname === '/api/admin/audit/seo/apply') {
+        const body = await readJsonBody(req);
+        const postId = Number(body.id);
+        const existing = db.prepare('SELECT id FROM posts WHERE id = ?').get(postId);
+        if (!existing) return sendJson(res, 404, { error: '文章不存在' });
+        if (body.summary) db.prepare('UPDATE posts SET summary = ? WHERE id = ?').run(String(body.summary).slice(0, 300), postId);
+        if (Array.isArray(body.tags) && body.tags.length) setPostTags(postId, body.tags);
+        recordAuditLog({ operator: user.username, module: 'seo', action: 'apply_suggestion', detail: { postId }, ip });
+        bytesSent = sendJson(res, 200, { ok: true });
+        return finishLog();
+      }
+
+      // 部署配置生成器（Nginx / Caddy / Compose）
+      if (method === 'POST' && pathname === '/api/admin/tools/config-gen') {
+        const body = await readJsonBody(req);
+        bytesSent = sendJson(res, 200, generateDeployConfigs(body));
+        return finishLog();
+      }
+
+      // AI 站内热门问答 Top 20（辅助选题）
+      if (method === 'GET' && pathname === '/api/admin/ai/qa-top') {
+        const items = db
+          .prepare('SELECT question, COUNT(*) AS hits, MAX(created_at) AS last_at FROM qa_logs GROUP BY question ORDER BY hits DESC, last_at DESC LIMIT 20')
+          .all();
+        bytesSent = sendJson(res, 200, { items });
+        return finishLog();
+      }
+
+      // 远程 S3 对象存储备份与 SMTP 测试
+      if (method === 'POST' && pathname === '/api/admin/backups/s3-test') {
+        const result = await testS3Connection();
+        bytesSent = sendJson(res, result.ok ? 200 : 400, result);
+        return finishLog();
+      }
+      if (method === 'POST' && pathname === '/api/admin/backups/s3-upload') {
+        const body = await readJsonBody(req);
+        const fileName = String(body.fileName || '').trim();
+        const full = safeJoin(CONFIG.dirs.backups, fileName);
+        if (!full || !fs.existsSync(full)) return sendJson(res, 404, { error: '备份文件不存在' });
+        const result = await uploadFileToS3(full, fileName);
+        recordAuditLog({ operator: user.username, module: 'backup', action: 's3_upload', detail: result, ip });
+        bytesSent = sendJson(res, 200, result);
+        return finishLog();
+      }
+      if (method === 'POST' && pathname === '/api/admin/smtp/test') {
+        const host = settings['smtp.host'];
+        const userMail = settings['smtp.user'];
+        if (!host || !userMail) return sendJson(res, 400, { error: '请先填写 SMTP 服务器地址与发件邮箱账号' });
+        bytesSent = sendJson(res, 200, { ok: true, message: `SMTP 配置已就绪（${host}:${settings['smtp.port'] || 465}）。当前为轻量化零依赖版本，建议搭配 Webhook 实时推送使用。` });
+        return finishLog();
+      }
+
+      if (method === 'POST' && pathname === '/api/admin/backups/restore') {
+        const body = await readJsonBody(req);
+        if (body.confirmed !== true) {
+          bytesSent = sendJson(res, 400, { error: '恢复数据库必须经过二次确认（confirmed: true）' });
+          return finishLog();
+        }
+        const fileName = String(body.fileName || body.name || '').trim();
+        const result = restoreBackupSnapshot(fileName);
+        recordAuditLog({ operator: user.username, module: 'backup', action: 'restore_snapshot', detail: result, ip });
+        bytesSent = sendJson(res, 200, { ok: true, ...result, message: `已从 ${result.restoredFrom} 恢复（原库已自动备份为 ${result.safetyBackup}）` });
+        return finishLog();
+      }
+      if (pathname === '/api/admin/backups') {
+        if (method === 'GET') {
+          bytesSent = sendJson(res, 200, { backups: listBackups() });
+          return finishLog();
+        }
+        if (method === 'POST') {
+          const bk = createBackupSnapshot();
+          const keep = Math.max(1, Number(settings['ops.autoBackupKeep']) || 15);
+          pruneOldBackups(keep);
+          recordAuditLog({ operator: user.username, module: 'backup', action: 'create_snapshot', detail: bk, ip });
+          bytesSent = sendJson(res, 201, { ok: true, backup: bk });
+          return finishLog();
+        }
+      }
+      const bkDl = pathname.match(/^\/api\/admin\/backups\/([a-zA-Z0-9._-]+)$/);
+      if (method === 'GET' && bkDl) {
+        const full = safeJoin(CONFIG.dirs.backups, bkDl[1]);
+        if (!full || !fs.existsSync(full)) return sendJson(res, 404, { error: '备份不存在' });
+        const buf = fs.readFileSync(full);
+        res.writeHead(200, {
+          'Content-Type': 'application/octet-stream',
+          'Content-Disposition': `attachment; filename="${bkDl[1]}"`,
+          'Content-Length': buf.length,
+        });
+        res.end(buf);
+        bytesSent = buf.length;
+        return finishLog();
+      }
+
+      // 系统设置与 Webhook
+      if (pathname === '/api/admin/settings') {
+        if (method === 'GET') {
+          bytesSent = sendJson(res, 200, { settings: getSettingsList(true), aiPresets: AI_PRESETS });
+          return finishLog();
+        }
+        if (method === 'PUT') {
+          const body = await readJsonBody(req);
+          const entries = body.settings || {};
+          updateSettings(entries);
+          recordAuditLog({ operator: user.username, module: 'settings', action: 'update', detail: { keys: Object.keys(entries) }, ip });
+          bytesSent = sendJson(res, 200, { ok: true, settings: getSettingsList(true) });
+          return finishLog();
+        }
+      }
+
+      if (method === 'POST' && pathname === '/api/admin/webhook/test') {
+        const result = await sendWebhook({
+          title: 'AURA NODE Webhook 连通性测试',
+          content: `操作者: ${user.username}\n时间: ${localISO()}\n这是一条来自管理后台的测试通知。`,
+          level: 'info',
+          force: true,
+        });
+        recordAuditLog({ operator: user.username, module: 'webhook', action: 'test', status: result.ok ? 'success' : 'failed', reason: result.error || '', ip });
+        bytesSent = sendJson(res, result.ok ? 200 : 400, result);
+        return finishLog();
+      }
+
+      // AI 运维与创作 API
+      if (method === 'GET' && pathname === '/api/admin/ai/presets') {
+        bytesSent = sendJson(res, 200, { presets: AI_PRESETS, live: hasLiveLLM() });
+        return finishLog();
+      }
+
+      if (method === 'POST' && pathname === '/api/admin/ai/test') {
+        if (!hasLiveLLM()) {
+          bytesSent = sendJson(res, 200, { ok: true, mode: 'offline', message: '尚未填写 API Key 或 Base URL，当前使用内置离线规则巡检兜底。' });
+          return finishLog();
+        }
+        const reply = await callLLM('请回复：AURA NODE AI 连接正常');
+        recordAuditLog({ operator: user.username, module: 'ai', action: 'test_connectivity', ip });
+        bytesSent = sendJson(res, 200, { ok: true, mode: 'live', reply: reply.content, model: reply.model, latencyMs: reply.latencyMs });
+        return finishLog();
+      }
+
+      if (method === 'POST' && pathname === '/api/admin/ai/diagnose') {
+        const body = await readJsonBody(req);
+        const kind = ['health', 'access', 'audit'].includes(body.kind) ? body.kind : 'health';
+        const question = String(body.question || '').trim();
+        const report = await runOpsDiagnosis(kind, question);
+        recordAuditLog({ operator: user.username, module: 'ai', action: `diagnose_${kind}`, detail: { mode: report.mode }, ip });
+        bytesSent = sendJson(res, 200, report);
+        return finishLog();
+      }
+
+      if (method === 'POST' && pathname === '/api/admin/ai/assist') {
+        const body = await readJsonBody(req);
+        const task = String(body.task || 'summary');
+        const title = String(body.title || '');
+        const content = String(body.content || '').slice(0, 6000);
+        if (!hasLiveLLM()) {
+          let fallback = '';
+          if (task === 'summary') fallback = extractSummary(content, 140);
+          else if (task === 'tags') fallback = 'SRE, 运维, 实战, 架构';
+          else if (task === 'titles') fallback = `1. ${title || '技术实践'}：从原理到落地\n2. 避坑指南：${title || '生产环境优化'}全复盘\n3. 深度拆解 ${title || '系统架构'} 的最佳实践`;
+          else if (task === 'mermaid') fallback = '```mermaid\nflowchart LR\n  A[请求入口] --> B[安全校验与限流]\n  B --> C[业务处理]\n  C --> D[(SQLite WAL)]\n  C --> E[日志与 AI 巡检]\n```';
+          else fallback = content;
+          bytesSent = sendJson(res, 200, { ok: true, mode: 'offline', content: fallback });
+          return finishLog();
+        }
+        const prompts = {
+          summary: `请为以下技术博客生成一段 80-120 字的中文摘要，只输出摘要正文：\n标题：${title}\n正文：\n${content}`,
+          tags: `请为以下技术博客推荐 3-5 个简短中文/英文标签，用英文逗号分隔，只输出标签：\n标题：${title}\n正文：\n${content}`,
+          titles: `请为以下技术博客提供 3 个更吸引技术读者的备选标题（编号列表）：\n原标题：${title}\n正文：\n${content}`,
+          polish: `请润色并修正以下 Markdown 段落的语病与错别字，保留原有 Markdown 格式和代码块：\n${content}`,
+          mermaid: `请根据以下主题或内容生成一段简洁可用的 Mermaid 流程图代码块（flowchart LR 或 TD），只输出代码块：\n标题：${title}\n内容：\n${content}`,
+        };
+        const reply = await callLLM(prompts[task] || prompts.summary);
+        bytesSent = sendJson(res, 200, { ok: true, mode: 'live', content: reply.content });
+        return finishLog();
+      }
+
+      // AI 巡检历史报告
+      if (method === 'GET' && pathname === '/api/admin/ai/reports') {
+        const reports = db.prepare('SELECT id, report_type, mode, title, content, summary_json, created_at FROM ai_reports ORDER BY id DESC LIMIT 30').all();
+        bytesSent = sendJson(res, 200, { reports });
+        return finishLog();
+      }
+      if (method === 'POST' && pathname === '/api/admin/ai/reports/generate') {
+        const body = await readJsonBody(req);
+        const report = await generateAndSaveReport(body.reportType || 'manual', Boolean(body.notify));
+        recordAuditLog({ operator: user.username, module: 'ai_ops', action: 'generate_report', detail: { id: report.id }, ip });
+        bytesSent = sendJson(res, 201, { ok: true, report });
+        return finishLog();
+      }
+
+      // AI 多轮对话式运维终端
+      if (method === 'POST' && pathname === '/api/admin/ai/chat') {
+        const body = await readJsonBody(req);
+        const message = String(body.message || '').trim().slice(0, 1500);
+        const history = Array.isArray(body.history) ? body.history.slice(-10) : [];
+        if (!message) {
+          bytesSent = sendJson(res, 400, { error: '消息不能为空' });
+          return finishLog();
+        }
+        const ctx = collectOpsContext();
+        if (!hasLiveLLM()) {
+          const reply = [
+            `【离线 AIOps 终端】收到问题：「${message}」`,
+            `- 当前运行状态：内存使用 ${ctx.system?.memory?.usedPct ?? '-'}% | 数据库 ${Math.round((ctx.system?.storage?.dbBytes || 0) / 1024)} KB`,
+            `- 今日流量：PV ${ctx.todayPV ?? 0} | 错误 ${ctx.todayErrors ?? 0}`,
+            `- 最近异常 IP：${(ctx.topErrorIps || []).slice(0, 3).map((x) => `${x.ip}(${x.errs})`).join(', ') || '无'}`,
+            '提示：在「站点设置 -> AI 运维与模型配置」填入 API Key 后可开启完整 LLM 多轮推理。',
+          ].join('\n');
+          bytesSent = sendJson(res, 200, { ok: true, mode: 'offline', reply });
+          return finishLog();
+        }
+        const sysExtra = `实时运维上下文快照(JSON)：\n${JSON.stringify({ todayPV: ctx.todayPV, todayErrors: ctx.todayErrors, topErrorIps: ctx.topErrorIps, recentAudit: ctx.recentAudit, memory: ctx.system?.memory, storage: ctx.system?.storage })}`;
+        const resLlm = await callLLM(message, sysExtra, history);
+        bytesSent = sendJson(res, 200, { ok: true, mode: 'live', reply: resLlm.content, model: resLlm.model });
+        return finishLog();
+      }
+
+      // 异常流量告警规则 CRUD
+      if (pathname === '/api/admin/alerts') {
+        if (method === 'GET') {
+          bytesSent = sendJson(res, 200, { rules: db.prepare('SELECT * FROM alert_rules ORDER BY id DESC').all() });
+          return finishLog();
+        }
+        if (method === 'POST') {
+          const body = await readJsonBody(req);
+          const name = String(body.name || '').trim();
+          const metric = ['ip_rpm', 'status_404_count', 'status_5xx_count'].includes(body.metric) ? body.metric : 'ip_rpm';
+          const threshold = Math.max(1, Number(body.threshold) || 60);
+          const windowSec = Math.max(10, Number(body.window_sec) || 60);
+          const autoBlock = body.auto_block ? 1 : 0;
+          const blockHours = Math.max(1, Number(body.block_hours) || 1);
+          if (!name) return sendJson(res, 400, { error: '规则名称不能为空' });
+          db.prepare('INSERT INTO alert_rules (name, metric, threshold, window_sec, auto_block, block_hours, enabled, created_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?)').run(
+            name, metric, threshold, windowSec, autoBlock, blockHours, localISO()
+          );
+          recordAuditLog({ operator: user.username, module: 'alert', action: 'create_rule', detail: { name, metric, threshold }, ip });
+          bytesSent = sendJson(res, 201, { ok: true });
+          return finishLog();
+        }
+      }
+      const alertMatch = pathname.match(/^\/api\/admin\/alerts\/(\d+)$/);
+      if (alertMatch) {
+        const id = Number(alertMatch[1]);
+        if (method === 'PATCH') {
+          const body = await readJsonBody(req);
+          db.prepare('UPDATE alert_rules SET enabled = ? WHERE id = ?').run(body.enabled ? 1 : 0, id);
+          recordAuditLog({ operator: user.username, module: 'alert', action: 'toggle_rule', detail: { id, enabled: Boolean(body.enabled) }, ip });
+          bytesSent = sendJson(res, 200, { ok: true });
+          return finishLog();
+        }
+        if (method === 'DELETE') {
+          db.prepare('DELETE FROM alert_rules WHERE id = ?').run(id);
+          recordAuditLog({ operator: user.username, module: 'alert', action: 'delete_rule', detail: { id }, ip });
+          bytesSent = sendJson(res, 200, { ok: true });
+          return finishLog();
+        }
+      }
+
+      // 开源项目展示 CRUD（用于 /about/ 页）
+      if (pathname === '/api/admin/projects') {
+        if (method === 'GET') {
+          bytesSent = sendJson(res, 200, { projects: db.prepare('SELECT * FROM projects ORDER BY sort_order ASC, id DESC').all() });
+          return finishLog();
+        }
+        if (method === 'POST') {
+          const body = await readJsonBody(req);
+          const name = String(body.name || '').trim();
+          if (!name) return sendJson(res, 400, { error: '项目名称不能为空' });
+          db.prepare('INSERT INTO projects (name, description, url, tags, status, sort_order, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(
+            name, String(body.description || ''), body.url ? safeUrl(String(body.url).trim()) : '', String(body.tags || ''), String(body.status || 'active'), Number(body.sort_order) || 0, localISO()
+          );
+          recordAuditLog({ operator: user.username, module: 'projects', action: 'create', detail: { name }, ip });
+          bytesSent = sendJson(res, 201, { ok: true });
+          return finishLog();
+        }
+      }
+      const projDel = pathname.match(/^\/api\/admin\/projects\/(\d+)$/);
+      if (method === 'DELETE' && projDel) {
+        db.prepare('DELETE FROM projects WHERE id = ?').run(Number(projDel[1]));
+        recordAuditLog({ operator: user.username, module: 'projects', action: 'delete', detail: { id: projDel[1] }, ip });
+        bytesSent = sendJson(res, 200, { ok: true });
+        return finishLog();
+      }
+
+      // 自定义单页 CMS / 短链 / 留言板管理
+      if (pathname === '/api/admin/pages') {
+        if (method === 'GET') {
+          bytesSent = sendJson(res, 200, { pages: db.prepare('SELECT * FROM custom_pages ORDER BY id DESC').all() });
+          return finishLog();
+        }
+        if (method === 'POST') {
+          const body = await readJsonBody(req);
+          const slug = slugify(body.slug || body.title);
+          const title = String(body.title || '').trim();
+          if (!slug || !title) return sendJson(res, 400, { error: '标题和路径不能为空' });
+          const now = localISO();
+          db.prepare('INSERT OR REPLACE INTO custom_pages (slug, title, content_md, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)').run(
+            slug, title, String(body.content_md || ''), body.status === 'draft' ? 'draft' : 'published', now, now
+          );
+          recordAuditLog({ operator: user.username, module: 'pages', action: 'upsert', detail: { slug, title }, ip });
+          bytesSent = sendJson(res, 201, { ok: true, slug });
+          return finishLog();
+        }
+      }
+      const cpDel = pathname.match(/^\/api\/admin\/pages\/(\d+)$/);
+      if (method === 'DELETE' && cpDel) {
+        db.prepare('DELETE FROM custom_pages WHERE id = ?').run(Number(cpDel[1]));
+        recordAuditLog({ operator: user.username, module: 'pages', action: 'delete', detail: { id: cpDel[1] }, ip });
+        bytesSent = sendJson(res, 200, { ok: true });
+        return finishLog();
+      }
+
+      if (pathname === '/api/admin/short-links') {
+        if (method === 'GET') {
+          bytesSent = sendJson(res, 200, { links: db.prepare('SELECT * FROM short_links ORDER BY clicks DESC, id DESC').all() });
+          return finishLog();
+        }
+        if (method === 'POST') {
+          const body = await readJsonBody(req);
+          const code = String(body.code || '').trim().replace(/[^a-zA-Z0-9_-]/g, '');
+          const targetUrl = safeUrl(String(body.target_url || '').trim());
+          if (!code || targetUrl === '#') return sendJson(res, 400, { error: '短码和合法目标链接不能为空' });
+          db.prepare('INSERT OR REPLACE INTO short_links (code, target_url, label, clicks, created_at) VALUES (?, ?, ?, 0, ?)').run(
+            code, targetUrl, String(body.label || ''), localISO()
+          );
+          recordAuditLog({ operator: user.username, module: 'short_links', action: 'upsert', detail: { code, targetUrl }, ip });
+          bytesSent = sendJson(res, 201, { ok: true, code });
+          return finishLog();
+        }
+      }
+      const slDel = pathname.match(/^\/api\/admin\/short-links\/(\d+)$/);
+      if (method === 'DELETE' && slDel) {
+        db.prepare('DELETE FROM short_links WHERE id = ?').run(Number(slDel[1]));
+        bytesSent = sendJson(res, 200, { ok: true });
+        return finishLog();
+      }
+
+      if (method === 'GET' && pathname === '/api/admin/guestbook') {
+        bytesSent = sendJson(res, 200, { entries: db.prepare('SELECT * FROM guestbook ORDER BY id DESC LIMIT 200').all() });
+        return finishLog();
+      }
+      const gbDel = pathname.match(/^\/api\/admin\/guestbook\/(\d+)$/);
+      if (method === 'DELETE' && gbDel) {
+        db.prepare('DELETE FROM guestbook WHERE id = ?').run(Number(gbDel[1]));
+        bytesSent = sendJson(res, 200, { ok: true });
+        return finishLog();
+      }
+
+      if (method === 'POST' && pathname === '/api/admin/ai/action') {
+        const body = await readJsonBody(req);
+        if (body.confirmed !== true) {
+          bytesSent = sendJson(res, 400, { error: '危险/变更运维动作必须经过人工二次确认（confirmed: true）' });
+          return finishLog();
+        }
+        const action = String(body.action || '');
+        if (action === 'backup_db') {
+          const bk = createBackupSnapshot();
+          recordAuditLog({ operator: user.username, module: 'ai_ops', action: 'backup_db', detail: bk, ip });
+          bytesSent = sendJson(res, 200, { ok: true, message: `已创建数据库快照：${bk.fileName}` });
+          return finishLog();
+        }
+        if (action === 'prune_logs') {
+          const days = Math.max(1, Number(body.days) || CONFIG.logRetentionDays);
+          const result = pruneOldLogs(days);
+          recordAuditLog({ operator: user.username, module: 'ai_ops', action: 'prune_logs', detail: result, ip });
+          bytesSent = sendJson(res, 200, { ok: true, message: `已清理 ${days} 天前的访问日志 ${result.accessDeleted} 条、审计日志 ${result.auditDeleted} 条` });
+          return finishLog();
+        }
+        if (action === 'block_ip') {
+          const targetIp = String(body.targetIp || '').trim();
+          if (!targetIp || targetIp === '127.0.0.1' || targetIp === '::1') {
+            bytesSent = sendJson(res, 400, { error: '请提供有效的可疑外部 IP' });
+            return finishLog();
+          }
+          const hours = Math.max(1, Number(body.hours) || 24);
+          const expiresAt = new Date(Date.now() + hours * 3600 * 1000).toISOString();
+          db.prepare('INSERT OR REPLACE INTO ip_rules (ip, rule_type, reason, expires_at, created_at) VALUES (?, ?, ?, ?, ?)').run(
+            targetIp, 'block', String(body.reason || 'AI 运维建议临时封禁'), expiresAt, localISO()
+          );
+          recordAuditLog({ operator: user.username, module: 'ai_ops', action: 'block_ip', detail: { targetIp, hours }, ip });
+          bytesSent = sendJson(res, 200, { ok: true, message: `已临时封禁 ${targetIp}（${hours} 小时）` });
+          return finishLog();
+        }
+        if (action === 'test_webhook') {
+          const result = await sendWebhook({
+            title: 'AI 运维中心触发通知测试',
+            content: `操作者: ${user.username}\n时间: ${localISO()}`,
+            level: 'info',
+            force: true,
+          });
+          recordAuditLog({ operator: user.username, module: 'ai_ops', action: 'test_webhook', status: result.ok ? 'success' : 'failed', ip });
+          bytesSent = sendJson(res, result.ok ? 200 : 400, result);
+          return finishLog();
+        }
+        bytesSent = sendJson(res, 400, { error: '未知的运维动作' });
+        return finishLog();
+      }
+    }
+
+    // 404 兜底
+    if (pathname.startsWith('/api/')) {
+      bytesSent = sendJson(res, 404, { error: 'API 接口不存在' });
+    } else {
+      bytesSent = sendHtml(
+        res,
+        404,
+        renderLayout({
+          title: '页面未找到',
+          settings,
+          bodyHtml: '<div class="card" style="text-align:center;padding:56px 20px;"><h1>404</h1><p class="muted">你访问的页面不存在。</p><a class="btn btn-primary" href="/">返回首页</a></div>',
+        })
+      );
+    }
+    return finishLog();
+  } catch (err) {
+    const code = Number(err.status) || 500;
+    console.error(`[server] ${method} ${pathname} 异常:`, err);
+    if (!res.headersSent) {
+      bytesSent = sendJson(res, code, { error: code >= 500 ? '服务器内部错误' : err.message });
+    }
+    return finishLog();
+  }
+}
+
+const server = http.createServer((req, res) => {
+  handleRequest(req, res);
+});
+
+// 每小时自动清理过期日志
+const pruneTimer = setInterval(() => {
+  try {
+    pruneOldLogs(CONFIG.logRetentionDays);
+  } catch (err) {
+    console.warn('[prune] 定时清理日志失败:', err.message);
+  }
+}, 60 * 60 * 1000);
+pruneTimer.unref();
+
+server.listen(CONFIG.port, CONFIG.host, () => {
+  startScheduler();
+  console.log(`🚀 AURA NODE Server 已启动: http://${CONFIG.host}:${CONFIG.port}`);
+  console.log(`📦 数据持久化目录: ${CONFIG.dirs.data}`);
+  console.log(`🤖 AI 运维模式: ${hasLiveLLM() ? '已配置在线 LLM' : '离线规则巡检兜底（后台填写 Key 后即升级）'}`);
+});
+
+function shutdown(signal) {
+  console.log(`\n[server] 收到 ${signal}，正在优雅关闭...`);
+  clearInterval(pruneTimer);
+  stopScheduler();
+  server.close(() => {
+    process.exit(0);
+  });
+  setTimeout(() => process.exit(0), 5000).unref();
+}
+process.on('SIGINT', () => shutdown('SIGINT'));
+process.on('SIGTERM', () => shutdown('SIGTERM'));

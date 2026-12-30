@@ -1,0 +1,32 @@
+services:
+  aura-node:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: aura-node-server
+    restart: unless-stopped
+    ports:
+      - "${PORT:-3000}:3000"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      - NODE_ENV=production
+      - HOST=0.0.0.0
+      - PORT=3000
+      - DATA_DIR=/app/data
+      - TZ=Asia/Shanghai
+    volumes:
+      # 持久化目录：SQLite WAL 数据库、上传图片、访问/审计日志、快照备份
+      - ./data:/app/data
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "5"

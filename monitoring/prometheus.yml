@@ -1,0 +1,15 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: 'aura-node-server'
+    metrics_path: '/metrics'
+    # 若设置了 METRICS_TOKEN，请取消下方注释并填入 token
+    # authorization:
+    #   credentials: 'your_metrics_token'
+    static_configs:
+      - targets: ['host.docker.internal:3000']
+        labels:
+          app: 'aura-node-server'
+          env: 'prod'

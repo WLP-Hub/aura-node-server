@@ -1,0 +1,53 @@
+# 技术细节文档（DETAILS.md）
+
+## 一、环境变量清单（`.env`）
+
+| 变量名 | 默认值 | 说明 |
+|---|---|---|
+| `HOST` | `0.0.0.0` | 服务监听地址 |
+| `PORT` | `3000` | 服务监听端口 |
+| `NODE_ENV` | `production` | 运行环境标识 |
+| `DATA_DIR` | `./data` | 持久化根目录（db / uploads / logs / backups） |
+| `TRUST_PROXY` | `0` | 经过 Nginx/Caddy/CF 反代时设为 `1` 以正确读取真实 IP |
+| `COOKIE_SECURE` | `0` | 启用 HTTPS 后设为 `1` |
+| `SESSION_SECRET` | 随机生成 | 会话签名、私密文章解锁与验证码 HMAC 密钥 |
+| `ADMIN_USER` | `admin` | 首次启动初始管理员账号 |
+| `ADMIN_PASSWORD` | 自动生成 | 首次启动初始管理员密码 |
+| `METRICS_TOKEN` | 空（不鉴权） | 可选：保护 `/metrics` 与 `/api/zabbix` 的 Bearer/Query Token |
+| `MAX_BODY_MB` | `12` | 请求体大小上限（MB） |
+| `MAX_UPLOAD_MB` | `10` | 单张图片上传上限（MB） |
+| `LOG_RETENTION_DAYS` | `30` | 自动清理访问/审计日志的保留天数 |
+
+## 二、核心路由与 API 速查表
+
+### 前台 SSR 与公共端点
+- `GET /` — 首页（支持 `?q=`、`?cat=`、`?tag=`、`?page=`）
+- `GET/POST /blog/:slug/`（兼容 `/posts/:slug`）— 文章详情、私密解锁、TOC、分享海报、护眼/字号/宽屏、楼中楼评论
+- `GET /series/`、`/series/:slug/` — 专栏列表与 Book/Wiki 文档阅读模式
+- `GET /archive/`、`/links/`、`/guestbook/`、`/tools/`、`/qa/`、`/about/`
+- `GET /p/:slug/` — 自定义独立单页（CMS）
+- `GET /go/:code` — 短链 302 跳转并累加点击数
+- `GET /rss.xml`、`/sitemap.xml`、`/sw.js`、`/manifest.webmanifest`
+- `GET /api/health`、`GET /metrics`、`GET /api/zabbix`
+- `GET /api/search?q=`、`GET /api/captcha`
+- `POST /api/posts/:slug/like`、`/favorite`、`/comments`
+- `POST /api/links/apply`、`/api/guestbook`、`/api/ai/qa`
+
+### 后台管理 API（`/api/admin/*`，均需管理员会话 Cookie）
+- **概览与监控**：`GET /overview`、`GET /status`、`GET /stats`
+- **文章管理**：`GET/POST /posts`、`GET/PUT/DELETE /posts/:id`、`GET /posts/:id/revisions`、`POST /posts/:id/revisions/:revId/restore`、`POST /posts/import`、`POST /posts/import-batch`、`GET /posts/:id/export`、`GET /posts/export-all`、`POST /markdown/preview`
+- **分类/专栏/标签/项目/单页/短链**：`categories`、`series`、`tags`、`projects`、`pages`、`short-links`、`guestbook`
+- **安全与审计**：`GET /audit/score`、`POST /audit/media-scan`、`POST /audit/media-clean`、`GET /audit/seo`、`POST /audit/seo/apply`、`GET/POST/DELETE /ip-rules`、`GET/POST/PATCH/DELETE /alerts`
+- **2FA TOTP**：`GET /auth/totp/status`、`POST /auth/totp/setup`、`POST /auth/totp/enable`、`POST /auth/totp/disable`
+- **备份与远程存储**：`GET/POST /backups`、`GET /backups/:name`、`POST /backups/restore`、`POST /backups/s3-test`、`POST /backups/s3-upload`
+- **AI 运维副驾驶**：`GET /ai/presets`、`POST /ai/test`、`POST /ai/diagnose`、`POST /ai/assist`、`POST /ai/chat`、`GET /ai/reports`、`POST /ai/reports/generate`、`GET /ai/qa-top`、`POST /ai/action`
+- **部署与设置**：`POST /tools/config-gen`、`GET/PUT /settings`、`POST /webhook/test`、`POST /smtp/test`
+
+## 三、关键零依赖安全与算法实现细节
+
+1. **密码哈希（`scrypt`）**：`src/security.mjs` 使用 `crypto.scryptSync` + 16 字节随机盐 + `crypto.timingSafeEqual` 恒定时间比对，杜绝时序攻击。
+2. **TOTP 动态口令（RFC 6238）**：纯 `node:crypto` 实现 HMAC-SHA1 + Base32 编解码，校验时允许 ±1 个 30 秒时间窗口以容忍轻微时钟漂移。
+3. **无状态算术验证码**：服务端仅用 `SESSION_SECRET` 对 `答案:过期时间` 做 HMAC 签名，零内存存储、可防跨期重放。
+4. **AWS SigV4 远程上传（`src/services/s3.mjs`）**：手动构建 Canonical Request、String to Sign 与四级派生签名密钥，零 SDK 体积兼容 S3 / OSS / COS / R2 / MinIO。
+5. **一致性热备份与安全恢复**：通过 SQLite `VACUUM INTO` 在线快照避免锁表；恢复前强制生成 `pre-restore-*.db` 备份并清理 `-wal`/`-shm` 后原子替换。
+6. **路径防穿越（`safeJoin`）**：所有静态资源、上传图片、备份下载与孤儿清理操作均经 `path.resolve` 前缀断言。

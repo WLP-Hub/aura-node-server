@@ -1,0 +1,15 @@
+{
+  "name": "aura-node-server",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "AURA NODE 全栈服务端门户：CSDN+Hexo 融合博客、SQLite WAL 持久化、详细访问/操作日志、AI 智能运维副驾驶、双模式自愈部署",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "scripts": {
+    "start": "node --experimental-sqlite src/server.mjs",
+    "dev": "node --experimental-sqlite --watch src/server.mjs",
+    "check": "node --check src/config.mjs && node --check src/security.mjs && node --check src/markdown.mjs && node --check src/db.mjs && node --check src/services/monitor.mjs && node --check src/services/ai.mjs && node --check src/services/webhook.mjs && node --check src/services/stats.mjs && node --check src/services/scheduler.mjs && node --check src/services/audit.mjs && node --check src/services/s3.mjs && node --check src/services/configGen.mjs && node --check src/services/metrics.mjs && node --check src/templates/pages.mjs && node --check src/server.mjs && node --check public/js/admin.js && node --check public/sw.js"
+  }
+}

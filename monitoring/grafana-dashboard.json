@@ -1,0 +1,83 @@
+{
+  "title": "AURA NODE Server 监控看板",
+  "uid": "aura-node-overview",
+  "timezone": "Asia/Shanghai",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "15s",
+  "panels": [
+    {
+      "id": 1,
+      "title": "服务存活状态",
+      "type": "stat",
+      "gridPos": { "h": 4, "w": 4, "x": 0, "y": 0 },
+      "targets": [{ "expr": "aura_up", "legendFormat": "UP" }],
+      "fieldConfig": { "defaults": { "mappings": [{ "type": "value", "options": { "0": { "text": "DOWN", "color": "red" }, "1": { "text": "UP", "color": "green" } } }] } }
+    },
+    {
+      "id": 2,
+      "title": "今日 PV",
+      "type": "stat",
+      "gridPos": { "h": 4, "w": 5, "x": 4, "y": 0 },
+      "targets": [{ "expr": "aura_today_pv", "legendFormat": "今日 PV" }]
+    },
+    {
+      "id": 3,
+      "title": "今日错误请求 (4xx/5xx)",
+      "type": "stat",
+      "gridPos": { "h": 4, "w": 5, "x": 9, "y": 0 },
+      "targets": [{ "expr": "aura_today_errors", "legendFormat": "今日错误" }]
+    },
+    {
+      "id": 4,
+      "title": "已发布文章 / 评论",
+      "type": "stat",
+      "gridPos": { "h": 4, "w": 5, "x": 14, "y": 0 },
+      "targets": [
+        { "expr": "aura_posts_published", "legendFormat": "文章" },
+        { "expr": "aura_comments_total", "legendFormat": "评论" }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "当前封禁 IP 数",
+      "type": "stat",
+      "gridPos": { "h": 4, "w": 5, "x": 19, "y": 0 },
+      "targets": [{ "expr": "aura_blocked_ips", "legendFormat": "封禁 IP" }]
+    },
+    {
+      "id": 6,
+      "title": "Node.js 内存 RSS (Bytes)",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 4 },
+      "targets": [{ "expr": "aura_process_resident_memory_bytes", "legendFormat": "RSS" }]
+    },
+    {
+      "id": 7,
+      "title": "系统 CPU 1m 负载 & 内存使用率(%)",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 4 },
+      "targets": [
+        { "expr": "aura_cpu_load_1m", "legendFormat": "Load 1m" },
+        { "expr": "aura_memory_used_percent", "legendFormat": "Mem %" }
+      ]
+    },
+    {
+      "id": 8,
+      "title": "SQLite 数据库体积 (Bytes)",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 12 },
+      "targets": [{ "expr": "aura_db_size_bytes", "legendFormat": "aura.db" }]
+    },
+    {
+      "id": 9,
+      "title": "累计请求与错误趋势",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 12 },
+      "targets": [
+        { "expr": "aura_requests_total", "legendFormat": "总请求" },
+        { "expr": "aura_errors_total", "legendFormat": "总错误" }
+      ]
+    }
+  ]
+}

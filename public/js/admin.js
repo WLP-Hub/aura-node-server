@@ -1,0 +1,1314 @@
+(function () {
+  'use strict';
+
+  const root = document.getElementById('admin-app');
+  if (!root) return;
+
+  const state = {
+    user: null,
+    tab: 'overview',
+    categories: [],
+    series: [],
+    aiPresets: {},
+    aiChatHistory: [],
+  };
+
+  function esc(v) {
+    return String(v ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function toast(msg, type) {
+    if (window.auraToast) window.auraToast(msg, type);
+    else alert(msg);
+  }
+
+  async function api(url, opts = {}) {
+    const res = await fetch(url, {
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
+      ...opts,
+    });
+    const text = await res.text();
+    let data = {};
+    try {
+      data = text ? JSON.parse(text) : {};
+    } catch {
+      data = { error: text || `HTTP ${res.status}` };
+    }
+    if (!res.ok) {
+      if (res.status === 401 && url !== '/api/auth/login') {
+        state.user = null;
+        renderLogin();
+      }
+      const err = new Error(data.error || `请求失败 (${res.status})`);
+      err.data = data;
+      throw err;
+    }
+    return data;
+  }
+
+  function fmtBytes(b) {
+    const n = Number(b) || 0;
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`;
+    return `${(n / 1024 / 1024 / 1024).toFixed(2)} GB`;
+  }
+
+  async function boot() {
+    try {
+      const me = await api('/api/auth/me');
+      if (me.authenticated) {
+        state.user = me.user;
+        renderShell();
+        switchTab('overview');
+      } else {
+        renderLogin();
+      }
+    } catch (err) {
+      root.innerHTML = `<div style="padding:32px;color:#ef4444;">初始化失败：${esc(err.message)}</div>`;
+    }
+  }
+
+  function renderLogin() {
+    root.style.textAlign = 'left';
+    root.innerHTML = `
+      <div style="max-width:400px;margin:28px auto;padding:8px;">
+        <div style="text-align:center;margin-bottom:20px;">
+          <img src="/logo-mark.svg" alt="AURA NODE" style="width:48px;height:48px;" />
+          <h2 style="margin:10px 0 4px;">AURA NODE 管理后台</h2>
+          <p class="muted small" style="margin:0;">登录后管理博客、统计大屏、日志与 AI 运维副驾驶</p>
+        </div>
+        <form id="login-form" style="display:grid;gap:12px;">
+          <div>
+            <label class="small muted">管理员账号</label>
+            <input name="username" value="admin" autocomplete="username" required />
+          </div>
+          <div>
+            <label class="small muted">密码</label>
+            <input name="password" type="password" placeholder="请输入管理员密码" autocomplete="current-password" required />
+          </div>
+          <div id="totp-wrap" style="display:none;">
+            <label class="small muted">2FA 动态口令（6 位）</label>
+            <input name="totp" placeholder="请输入验证器中的 6 位数字" inputmode="numeric" maxlength="6" />
+          </div>
+          <button type="submit" class="btn btn-primary" style="width:100%;justify-content:center;">登录</button>
+        </form>
+        <p class="muted small" style="margin-top:16px;text-align:center;">
+          默认账号见服务器首次启动日志或 <code>.env</code> 文件。
+        </p>
+      </div>`;
+    document.getElementById('login-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      try {
+        const res = await api('/api/auth/login', {
+          method: 'POST',
+          body: JSON.stringify({
+            username: fd.get('username'),
+            password: fd.get('password'),
+            totp: fd.get('totp') || '',
+          }),
+        });
+        state.user = res.user;
+        toast('登录成功', 'ok');
+        renderShell();
+        switchTab('overview');
+      } catch (err) {
+        if (err.data?.requiresTotp) {
+          document.getElementById('totp-wrap').style.display = 'block';
+        }
+        toast(err.message, 'err');
+      }
+    });
+  }
+
+  const TABS = [
+    { id: 'overview', label: '📊 概览' },
+    { id: 'stats', label: '📈 统计大屏' },
+    { id: 'posts', label: '📝 文章' },
+    { id: 'taxonomy', label: '🗂 分类/专栏' },
+    { id: 'comments', label: '💬 评论/友链' },
+    { id: 'projects', label: '🚀 关于/项目' },
+    { id: 'cms', label: '📄 单页/短链' },
+    { id: 'uploads', label: '🖼 媒体库' },
+    { id: 'ai', label: '🤖 AI 运维' },
+    { id: 'logs', label: '📜 日志与告警' },
+    { id: 'audit', label: '🛡 安全体检' },
+    { id: 'deploygen', label: '🧰 部署生成' },
+    { id: 'backups', label: '💾 备份与恢复' },
+    { id: 'settings', label: '⚙️ 站点设置' },
+  ];
+
+  function renderShell() {
+    root.style.textAlign = 'left';
+    root.innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;margin-bottom:16px;padding-bottom:12px;border-bottom:1px solid var(--border, rgba(148,163,184,.25));">
+        <div style="display:flex;align-items:center;gap:10px;">
+          <img src="/logo-mark.svg" alt="logo" style="width:28px;height:28px;" />
+          <strong>AURA NODE 控制台</strong>
+          <span class="badge small">👤 ${esc(state.user?.username || 'admin')}</span>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <a href="/" class="btn small">查看前台</a>
+          <button type="button" class="btn small" id="btn-2fa">🔐 2FA 安全</button>
+          <button type="button" class="btn small" id="btn-chg-pwd">修改密码</button>
+          <button type="button" class="btn small" id="btn-logout">退出登录</button>
+        </div>
+      </div>
+      <div id="admin-tabs" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:18px;">
+        ${TABS.map((t) => `<button type="button" class="btn small" data-tab="${t.id}">${t.label}</button>`).join('')}
+      </div>
+      <div id="admin-body">加载中…</div>`;
+
+    root.querySelectorAll('[data-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+    });
+    document.getElementById('btn-logout').addEventListener('click', async () => {
+      await api('/api/auth/logout', { method: 'POST' });
+      state.user = null;
+      toast('已安全退出', 'ok');
+      renderLogin();
+    });
+    document.getElementById('btn-chg-pwd').addEventListener('click', async () => {
+      const oldPassword = prompt('请输入当前密码：');
+      if (!oldPassword) return;
+      const newPassword = prompt('请输入新密码（至少 8 位）：');
+      if (!newPassword) return;
+      try {
+        await api('/api/auth/password', { method: 'POST', body: JSON.stringify({ oldPassword, newPassword }) });
+        toast('密码修改成功', 'ok');
+      } catch (err) {
+        toast(err.message, 'err');
+      }
+    });
+    document.getElementById('btn-2fa').addEventListener('click', async () => {
+      try {
+        const st = await api('/api/admin/auth/totp/status');
+        if (st.enabled) {
+          if (confirm('当前已启用 2FA 动态口令。是否关闭 2FA？')) {
+            await api('/api/admin/auth/totp/disable', { method: 'POST' });
+            toast('2FA 已关闭', 'ok');
+          }
+          return;
+        }
+        const setup = await api('/api/admin/auth/totp/setup', { method: 'POST' });
+        const code = prompt(
+          `请打开 Google / 微软 Authenticator 手动添加以下密钥：\n\n密钥: ${setup.secret}\nURI: ${setup.otpauth}\n\n添加后输入验证器显示的 6 位数字完成绑定：`
+        );
+        if (!code) return;
+        await api('/api/admin/auth/totp/enable', {
+          method: 'POST',
+          body: JSON.stringify({ secret: setup.secret, code: code.trim() }),
+        });
+        toast('2FA 绑定成功！下次登录将需要动态口令', 'ok');
+      } catch (err) {
+        toast(err.message, 'err');
+      }
+    });
+  }
+
+  async function switchTab(tab) {
+    state.tab = tab;
+    root.querySelectorAll('[data-tab]').forEach((b) => {
+      b.classList.toggle('btn-primary', b.dataset.tab === tab);
+    });
+    const body = document.getElementById('admin-body');
+    body.innerHTML = '<p class="muted">加载中…</p>';
+    try {
+      if (tab === 'overview') await renderOverview(body);
+      else if (tab === 'stats') await renderStats(body);
+      else if (tab === 'posts') await renderPosts(body);
+      else if (tab === 'taxonomy') await renderTaxonomy(body);
+      else if (tab === 'comments') await renderCommentsAndLinks(body);
+      else if (tab === 'projects') await renderProjects(body);
+      else if (tab === 'cms') await renderCMS(body);
+      else if (tab === 'uploads') await renderUploads(body);
+      else if (tab === 'ai') await renderAI(body);
+      else if (tab === 'logs') await renderLogs(body);
+      else if (tab === 'audit') await renderAudit(body);
+      else if (tab === 'deploygen') await renderDeployGen(body);
+      else if (tab === 'backups') await renderBackups(body);
+      else if (tab === 'settings') await renderSettings(body);
+    } catch (err) {
+      body.innerHTML = `<div style="color:#ef4444;padding:16px;">加载失败：${esc(err.message)}</div>`;
+    }
+  }
+
+  async function renderOverview(el) {
+    const data = await api('/api/admin/overview');
+    const s = data.summary;
+    const st = data.status;
+    const maxPv = Math.max(1, ...(data.dailyTrend || []).map((d) => d.pv));
+    const cards = [
+      ['总文章 / 已发布', `${s.posts} / ${s.published}`],
+      ['累计阅读量', s.views],
+      ['今日 PV / 错误', `${s.todayPV} / ${s.todayErrors}`],
+      ['待审评论 / 友链', `${s.commentsPending} / ${s.linksPending}`],
+      ['Node 内存 (RSS)', `${st.memory?.rssMB ?? '-'} MB`],
+      ['AI 运维模式', s.aiMode === 'live' ? '在线 LLM' : '离线规则兜底'],
+    ];
+    el.innerHTML = `
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin-bottom:18px;">
+        ${cards.map(([k, v]) => `<div class="card" style="padding:14px;"><div class="muted small">${esc(k)}</div><div style="font-size:1.35rem;font-weight:700;margin-top:4px;">${esc(v)}</div></div>`).join('')}
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px;">
+        <div class="card" style="padding:14px;">
+          <h3 style="margin:0 0 10px;">近 14 天访问趋势</h3>
+          <div style="display:flex;align-items:flex-end;gap:6px;height:130px;padding-top:10px;">
+            ${(data.dailyTrend || []).length
+              ? data.dailyTrend.map((d) => `
+                <div style="flex:1;display:flex;flex-direction:column;align-items:center;gap:4px;" title="${esc(d.date_key)}: ${d.pv} PV / ${d.errs} 错误">
+                  <div style="width:100%;height:${Math.max(4, Math.round((d.pv / maxPv) * 95))}px;background:var(--brand-indigo, #7680f9);border-radius:4px 4px 0 0;"></div>
+                  <span class="muted" style="font-size:10px;">${esc(String(d.date_key).slice(5))}</span>
+                </div>`).join('')
+              : '<span class="muted small">暂无访问数据</span>'}
+          </div>
+        </div>
+        <div class="card" style="padding:14px;">
+          <h3 style="margin:0 0 10px;">系统运行状态</h3>
+          <div class="small" style="display:grid;gap:6px;">
+            <div>运行时间：<strong>${esc(st.uptimeText || `${st.uptimeSec || 0}s`)}</strong></div>
+            <div>CPU 负载：<strong>${esc((st.cpu?.loadAvg || []).join(' / ') || '-')}</strong>（${esc(st.cpu?.cores || '-')} 核）</div>
+            <div>系统内存：<strong>${esc(st.memory?.usedPct ?? '-')}%</strong>（剩余 ${esc(st.memory?.freeMB ?? '-')} MB）</div>
+            <div>数据库体积：<strong>${fmtBytes(st.storage?.dbBytes || 0)}</strong></div>
+            <div>Node 版本：<strong>${esc(st.nodeVersion || '-')}</strong> · 平台：<strong>${esc(st.platform || '-')}</strong></div>
+          </div>
+        </div>
+      </div>
+      <div class="card" style="padding:14px;margin-top:14px;">
+        <h3 style="margin:0 0 10px;">最近操作审计</h3>
+        <div style="overflow-x:auto;">
+          <table style="width:100%;border-collapse:collapse;font-size:13px;">
+            <thead><tr style="text-align:left;border-bottom:1px solid rgba(148,163,184,.25);"><th>时间</th><th>操作人</th><th>模块</th><th>动作</th><th>状态</th><th>IP</th></tr></thead>
+            <tbody>
+              ${(data.recentAudit || []).map((a) => `<tr style="border-bottom:1px solid rgba(148,163,184,.12);"><td style="padding:6px 4px;">${esc(String(a.time).slice(0, 19).replace('T', ' '))}</td><td>${esc(a.operator)}</td><td>${esc(a.module)}</td><td>${esc(a.action)}</td><td>${esc(a.status)}</td><td>${esc(a.ip)}</td></tr>`).join('') || '<tr><td colspan="6" class="muted" style="padding:8px;">暂无审计记录</td></tr>'}
+            </tbody>
+          </table>
+        </div>
+      </div>`;
+  }
+
+  async function renderStats(el) {
+    const st = await api('/api/admin/stats');
+    const maxH = Math.max(1, ...(st.hourly || []).map((h) => h.pv));
+    const totalStatus = Math.max(1, Object.values(st.statusDist || {}).reduce((a, b) => a + b, 0));
+    const totalUA = Math.max(1, (st.browsers || []).reduce((a, b) => a + b.count, 0));
+    const sColors = { '2xx': '#10b981', '3xx': '#3b82f6', '4xx': '#f59e0b', '5xx': '#ef4444' };
+
+    el.innerHTML = `
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;margin-bottom:14px;">
+        <div class="card" style="padding:14px;"><div class="muted small">今日独立 IP（UV）</div><div style="font-size:1.4rem;font-weight:700;">${st.uniqueIpToday}</div></div>
+        ${Object.entries(st.statusDist || {}).map(([k, v]) => `
+          <div class="card" style="padding:14px;">
+            <div class="muted small">今日状态码 ${k}</div>
+            <div style="font-size:1.3rem;font-weight:700;color:${sColors[k]};">${v} <span class="small muted">(${Math.round((v / totalStatus) * 100)}%)</span></div>
+          </div>`).join('')}
+      </div>
+      <div class="card" style="padding:14px;margin-bottom:14px;">
+        <h3 style="margin:0 0 10px;">近 24 小时 PV 分布</h3>
+        <div style="display:flex;align-items:flex-end;gap:5px;height:130px;padding-top:10px;">
+          ${(st.hourly || []).length
+            ? st.hourly.map((h) => `
+              <div style="flex:1;display:flex;flex-direction:column;align-items:center;gap:4px;" title="${esc(h.hour_key)}h: ${h.pv} PV / ${h.errs} 错误 / 均耗时 ${h.avg_ms}ms">
+                <div style="width:100%;height:${Math.max(4, Math.round((h.pv / maxH) * 95))}px;background:linear-gradient(180deg,#7680f9,#22d3ee);border-radius:4px 4px 0 0;"></div>
+                <span class="muted" style="font-size:10px;">${esc(String(h.hour_key).slice(11, 13))}</span>
+              </div>`).join('')
+            : '<span class="muted small">暂无 24 小时数据</span>'}
+        </div>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px;">
+        <div class="card" style="padding:14px;">
+          <h4 style="margin:0 0 8px;">🔥 Top 10 热门页面</h4>
+          ${(st.topPages || []).map((p) => `<div style="display:flex;justify-content:space-between;padding:4px 0;font-size:12px;gap:8px;"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(p.url)}</span><strong>${p.hits}</strong></div>`).join('') || '<span class="muted small">暂无数据</span>'}
+        </div>
+        <div class="card" style="padding:14px;">
+          <h4 style="margin:0 0 8px;">🚨 Top 10 异常 IP</h4>
+          ${(st.topErrorIps || []).map((x) => `<div style="display:flex;justify-content:space-between;padding:4px 0;font-size:12px;"><span>${esc(x.ip)}</span><span style="color:#ef4444;">错误 ${x.errs} / 总 ${x.total}</span></div>`).join('') || '<span class="muted small">当前无异常 IP</span>'}
+        </div>
+        <div class="card" style="padding:14px;">
+          <h4 style="margin:0 0 8px;">🌐 浏览器 / 客户端占比</h4>
+          ${(st.browsers || []).map((b) => {
+            const pct = Math.round((b.count / totalUA) * 100);
+            return `<div style="margin-bottom:6px;font-size:12px;"><div style="display:flex;justify-content:space-between;"><span>${esc(b.name)}</span><span>${b.count} (${pct}%)</span></div><div style="height:6px;background:rgba(148,163,184,.2);border-radius:3px;overflow:hidden;"><div style="height:100%;width:${pct}%;background:#7680f9;"></div></div></div>`;
+          }).join('') || '<span class="muted small">暂无数据</span>'}
+        </div>
+        <div class="card" style="padding:14px;">
+          <h4 style="margin:0 0 8px;">🐢 慢接口 Top 5</h4>
+          ${(st.slowUrls || []).map((s) => `<div style="display:flex;justify-content:space-between;padding:4px 0;font-size:12px;gap:8px;"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(s.url)}</span><span class="mono">${s.avg_ms}ms</span></div>`).join('') || '<span class="muted small">暂无数据</span>'}
+        </div>
+      </div>`;
+  }
+
+  async function renderPosts(el) {
+    const [{ posts }, { categories }, { series }] = await Promise.all([
+      api('/api/admin/posts'),
+      api('/api/admin/categories'),
+      api('/api/admin/series'),
+    ]);
+    state.categories = categories;
+    state.series = series;
+
+    el.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:12px;">
+        <h3 style="margin:0;">文章管理（共 ${posts.length} 篇）</h3>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="btn btn-primary small" id="btn-new-post">+ 新建文章</button>
+          <button class="btn small" id="btn-batch-import">批量导入 .md</button>
+          <input type="file" id="batch-md-input" accept=".md,.markdown" multiple hidden />
+          <a class="btn small" href="/api/admin/posts/export-all">全站导出 JSON</a>
+        </div>
+      </div>
+      <div id="post-editor-wrap" style="margin-bottom:16px;"></div>
+      <div style="overflow-x:auto;">
+        <table style="width:100%;border-collapse:collapse;font-size:13px;">
+          <thead><tr style="text-align:left;border-bottom:1px solid rgba(148,163,184,.25);"><th>标题</th><th>分类</th><th>状态</th><th>阅读/点赞</th><th>操作</th></tr></thead>
+          <tbody>
+            ${posts.map((p) => `
+              <tr style="border-bottom:1px solid rgba(148,163,184,.12);">
+                <td style="padding:8px 4px;">
+                  ${p.is_pinned ? '📌 ' : ''}${p.is_locked ? '🔒 ' : ''}
+                  <a href="/blog/${encodeURIComponent(p.slug)}/" target="_blank">${esc(p.title)}</a>
+                  <div class="muted" style="font-size:11px;">/${esc(p.slug)}</div>
+                </td>
+                <td>${esc(p.category_name || '-')}</td>
+                <td>${esc(p.status)}</td>
+                <td>${p.views} / ${p.likes}</td>
+                <td style="white-space:nowrap;">
+                  <button class="btn small" data-edit="${p.id}">编辑</button>
+                  <button class="btn small" data-revs="${p.id}">历史</button>
+                  <a class="btn small" href="/api/admin/posts/${p.id}/export">导出</a>
+                  <button class="btn small" data-del="${p.id}" style="color:#ef4444;">删除</button>
+                </td>
+              </tr>`).join('') || '<tr><td colspan="5" class="muted" style="padding:12px;">暂无文章，点击右上角新建</td></tr>'}
+          </tbody>
+        </table>
+      </div>`;
+
+    document.getElementById('btn-new-post').onclick = () => openPostEditor(null);
+    const batchInput = document.getElementById('batch-md-input');
+    document.getElementById('btn-batch-import').onclick = () => batchInput.click();
+    batchInput.onchange = async () => {
+      const files = Array.from(batchInput.files || []);
+      if (!files.length) return;
+      const payloadFiles = await Promise.all(
+        files.map((f) => new Promise((resolve) => {
+          const r = new FileReader();
+          r.onload = () => resolve({ filename: f.name, markdown: String(r.result || '') });
+          r.readAsText(f);
+        }))
+      );
+      try {
+        const res = await api('/api/admin/posts/import-batch', {
+          method: 'POST',
+          body: JSON.stringify({ files: payloadFiles, publishImmediately: false }),
+        });
+        toast(`批量导入成功：共 ${res.count} 篇草稿`, 'ok');
+        switchTab('posts');
+      } catch (err) {
+        toast(err.message, 'err');
+      }
+    };
+    el.querySelectorAll('[data-edit]').forEach((b) => {
+      b.onclick = async () => {
+        const res = await api(`/api/admin/posts/${b.dataset.edit}`);
+        openPostEditor(res.post);
+      };
+    });
+    el.querySelectorAll('[data-revs]').forEach((b) => {
+      b.onclick = async () => {
+        const postId = b.dataset.revs;
+        const { revisions } = await api(`/api/admin/posts/${postId}/revisions`);
+        const wrap = document.getElementById('post-editor-wrap');
+        wrap.innerHTML = `
+          <div class="card" style="padding:14px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+              <h4 style="margin:0;">文章 #${postId} 版本历史（共 ${revisions.length} 条）</h4>
+              <button class="btn small" id="rev-close">关闭</button>
+            </div>
+            ${revisions.map((r) => `
+              <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid rgba(148,163,184,.15);gap:10px;flex-wrap:wrap;">
+                <div class="small"><strong>${esc(r.title)}</strong> · <span class="muted">${esc(String(r.created_at).slice(0, 19).replace('T', ' '))} · ${esc(r.editor)} · ${r.content_md.length} 字</span></div>
+                <button class="btn small" data-restore-rev="${r.id}">一键回滚</button>
+              </div>`).join('') || '<p class="muted small">暂无历史版本</p>'}
+          </div>`;
+        document.getElementById('rev-close').onclick = () => { wrap.innerHTML = ''; };
+        wrap.querySelectorAll('[data-restore-rev]').forEach((rb) => {
+          rb.onclick = async () => {
+            if (!confirm('确认回滚到该历史版本？系统会自动保留一条新历史记录。')) return;
+            await api(`/api/admin/posts/${postId}/revisions/${rb.dataset.restoreRev}/restore`, { method: 'POST' });
+            toast('已成功回滚版本', 'ok');
+            switchTab('posts');
+          };
+        });
+      };
+    });
+    el.querySelectorAll('[data-del]').forEach((b) => {
+      b.onclick = async () => {
+        if (!confirm('确认删除这篇文章？此操作不可恢复。')) return;
+        await api(`/api/admin/posts/${b.dataset.del}`, { method: 'DELETE' });
+        toast('已删除', 'ok');
+        switchTab('posts');
+      };
+    });
+  }
+
+  function openPostEditor(post) {
+    const wrap = document.getElementById('post-editor-wrap');
+    const isEdit = Boolean(post);
+    const draftKey = `aura_draft_${isEdit ? post.id : 'new'}`;
+    const tagStr = (post?.tags || []).map((t) => t.name || t).join(', ');
+    wrap.innerHTML = `
+      <div class="card" style="padding:16px;border:1px solid var(--brand-indigo,#7680f9);">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;flex-wrap:wrap;gap:8px;">
+          <h4 style="margin:0;">${isEdit ? `编辑文章 #${post.id}` : '新建文章'} <span id="draft-tip" class="muted small"></span></h4>
+          <button type="button" class="btn small" id="pe-close">收起</button>
+        </div>
+        <form id="post-form" style="display:grid;gap:10px;">
+          <div style="display:grid;grid-template-columns:2fr 1fr;gap:10px;">
+            <input name="title" placeholder="文章标题" value="${esc(post?.title || '')}" required />
+            <input name="slug" placeholder="自定义 Slug（留空自动生成）" value="${esc(post?.slug || '')}" />
+          </div>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;">
+            <select name="category_id">
+              <option value="">-- 选择分类 --</option>
+              ${state.categories.map((c) => `<option value="${c.id}" ${post?.category_id === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}
+            </select>
+            <select name="series_id">
+              <option value="">-- 选择专栏 --</option>
+              ${state.series.map((s) => `<option value="${s.id}" ${post?.series_id === s.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}
+            </select>
+            <select name="status">
+              <option value="published" ${post?.status === 'published' || !post ? 'selected' : ''}>已发布</option>
+              <option value="draft" ${post?.status === 'draft' ? 'selected' : ''}>草稿</option>
+              <option value="archived" ${post?.status === 'archived' ? 'selected' : ''}>归档</option>
+            </select>
+            <input name="tags" placeholder="标签（逗号分隔）" value="${esc(tagStr)}" />
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr 1fr auto;gap:10px;align-items:center;">
+            <input name="cover_url" placeholder="封面图 URL（可选）" value="${esc(post?.cover_url || '')}" />
+            <input name="publish_at" placeholder="定时发布 ISO（可选）" value="${esc(post?.publish_at || '')}" />
+            <input name="password" type="password" placeholder="${post?.is_locked ? '留空保持原私密密码' : '私密阅读密码（可选）'}" />
+            <label class="small"><input type="checkbox" name="is_pinned" ${post?.is_pinned ? 'checked' : ''} /> 置顶</label>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+            <span class="muted small">工具栏：</span>
+            <button type="button" class="btn small" data-md-ins="**加粗**">B</button>
+            <button type="button" class="btn small" data-md-ins="## 小标题\n">H2</button>
+            <button type="button" class="btn small" data-md-ins="> 引用内容\n">引用</button>
+            <button type="button" class="btn small" data-md-ins="\`\`\`bash\necho hello\n\`\`\`\n">代码</button>
+            <button type="button" class="btn small" data-md-ins="![图片说明](https://)\n">插图</button>
+            <button type="button" class="btn small" data-md-ins="| 列1 | 列2 |\n| --- | --- |\n| 值1 | 值2 |\n">表格</button>
+            <span class="muted small" style="margin-left:8px;">AI：</span>
+            <button type="button" class="btn small" data-ai-task="summary">摘要</button>
+            <button type="button" class="btn small" data-ai-task="tags">标签</button>
+            <button type="button" class="btn small" data-ai-task="titles">标题</button>
+            <button type="button" class="btn small" data-ai-task="mermaid">Mermaid</button>
+            <button type="button" class="btn small" data-ai-task="polish">润色</button>
+          </div>
+          <textarea name="summary" rows="2" placeholder="摘要（留空将自动从正文提取）">${esc(post?.summary || '')}</textarea>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:10px;">
+            <textarea name="content_md" id="pe-md" rows="16" placeholder="左侧输入 Markdown，右侧实时预览…" style="font-family:ui-monospace,monospace;">${esc(post?.content_md || '')}</textarea>
+            <div id="pe-preview" class="card prose" style="padding:12px 14px;overflow-y:auto;max-height:380px;background:rgba(148,163,184,.05);">
+              <span class="muted small">实时预览区…</span>
+            </div>
+          </div>
+          <div style="display:flex;gap:8px;justify-content:flex-end;">
+            <button type="submit" class="btn btn-primary">${isEdit ? '保存修改' : '立即发布/保存'}</button>
+          </div>
+        </form>
+      </div>`;
+
+    document.getElementById('pe-close').onclick = () => { wrap.innerHTML = ''; };
+    const form = document.getElementById('post-form');
+    const mdArea = document.getElementById('pe-md');
+    const preview = document.getElementById('pe-preview');
+    const draftTip = document.getElementById('draft-tip');
+    let pvTimer = null;
+
+    async function refreshPreview() {
+      try {
+        const res = await api('/api/admin/markdown/preview', {
+          method: 'POST',
+          body: JSON.stringify({ content_md: mdArea.value }),
+        });
+        preview.innerHTML = res.html || '<span class="muted small">空白内容</span>';
+      } catch {
+        preview.textContent = mdArea.value;
+      }
+    }
+    mdArea.addEventListener('input', () => {
+      try {
+        localStorage.setItem(draftKey, mdArea.value);
+        draftTip.textContent = '（草稿已自动暂存）';
+      } catch { /* ignore */ }
+      clearTimeout(pvTimer);
+      pvTimer = setTimeout(refreshPreview, 250);
+    });
+    refreshPreview();
+
+    wrap.querySelectorAll('[data-md-ins]').forEach((btn) => {
+      btn.onclick = () => {
+        const snippet = btn.dataset.mdIns.replace(/\\n/g, '\n');
+        const start = mdArea.selectionStart || mdArea.value.length;
+        mdArea.value = mdArea.value.slice(0, start) + snippet + mdArea.value.slice(start);
+        mdArea.focus();
+        mdArea.dispatchEvent(new Event('input'));
+      };
+    });
+
+    wrap.querySelectorAll('[data-ai-task]').forEach((btn) => {
+      btn.onclick = async () => {
+        const task = btn.dataset.aiTask;
+        btn.disabled = true;
+        try {
+          const res = await api('/api/admin/ai/assist', {
+            method: 'POST',
+            body: JSON.stringify({ task, title: form.title.value, content: mdArea.value }),
+          });
+          if (task === 'summary') form.summary.value = res.content;
+          else if (task === 'tags') form.tags.value = res.content;
+          else if (task === 'mermaid') { mdArea.value += `\n\n${res.content}\n`; mdArea.dispatchEvent(new Event('input')); }
+          else if (task === 'polish') { mdArea.value = res.content; mdArea.dispatchEvent(new Event('input')); }
+          else if (task === 'titles') alert(`备选标题建议：\n\n${res.content}`);
+          toast(`已完成（${res.mode === 'live' ? '在线 LLM' : '离线规则'}）`, 'ok');
+        } catch (err) {
+          toast(err.message, 'err');
+        } finally {
+          btn.disabled = false;
+        }
+      };
+    });
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const payload = {
+        title: form.title.value.trim(),
+        slug: form.slug.value.trim(),
+        category_id: form.category_id.value || null,
+        series_id: form.series_id.value || null,
+        status: form.status.value,
+        tags: form.tags.value,
+        cover_url: form.cover_url.value.trim(),
+        publish_at: form.publish_at.value.trim() || null,
+        password: form.password.value.trim(),
+        is_pinned: form.is_pinned.checked,
+        summary: form.summary.value.trim(),
+        content_md: mdArea.value,
+      };
+      try {
+        if (isEdit) await api(`/api/admin/posts/${post.id}`, { method: 'PUT', body: JSON.stringify(payload) });
+        else await api('/api/admin/posts', { method: 'POST', body: JSON.stringify(payload) });
+        try { localStorage.removeItem(draftKey); } catch { /* ignore */ }
+        toast(isEdit ? '文章已更新' : '文章已创建', 'ok');
+        switchTab('posts');
+      } catch (err) {
+        toast(err.message, 'err');
+      }
+    });
+  }
+
+  async function renderTaxonomy(el) {
+    const [{ categories }, { series }, { tags }] = await Promise.all([
+      api('/api/admin/categories'),
+      api('/api/admin/series'),
+      api('/api/admin/tags'),
+    ]);
+    el.innerHTML = `
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px;">
+        <div class="card" style="padding:14px;">
+          <h4 style="margin:0 0 8px;">分类</h4>
+          <form id="cat-form" style="display:flex;gap:6px;margin-bottom:10px;">
+            <input name="name" placeholder="新分类名称" required />
+            <button class="btn btn-primary small">添加</button>
+          </form>
+          ${categories.map((c) => `<div style="display:flex;justify-content:space-between;padding:4px 0;"><span>${esc(c.name)} <span class="muted small">(${esc(c.slug)})</span></span><button class="btn small" data-del-cat="${c.id}">删</button></div>`).join('')}
+        </div>
+        <div class="card" style="padding:14px;">
+          <h4 style="margin:0 0 8px;">专栏 / 系列</h4>
+          <form id="ser-form" style="display:flex;gap:6px;margin-bottom:10px;">
+            <input name="name" placeholder="新专栏名称" required />
+            <button class="btn btn-primary small">添加</button>
+          </form>
+          ${series.map((s) => `<div style="display:flex;justify-content:space-between;padding:4px 0;"><span>${esc(s.name)} <span class="muted small">(${esc(s.slug)})</span></span><button class="btn small" data-del-ser="${s.id}">删</button></div>`).join('')}
+        </div>
+        <div class="card" style="padding:14px;">
+          <h4 style="margin:0 0 8px;">标签（${tags.length}）</h4>
+          <div style="display:flex;flex-wrap:wrap;gap:6px;">
+            ${tags.map((t) => `<span class="badge small">${esc(t.name)} <a href="#" data-del-tag="${t.id}" style="color:#ef4444;margin-left:4px;">×</a></span>`).join('') || '<span class="muted small">暂无标签</span>'}
+          </div>
+        </div>
+      </div>`;
+    document.getElementById('cat-form').onsubmit = async (e) => {
+      e.preventDefault();
+      await api('/api/admin/categories', { method: 'POST', body: JSON.stringify({ name: e.target.name.value }) });
+      switchTab('taxonomy');
+    };
+    document.getElementById('ser-form').onsubmit = async (e) => {
+      e.preventDefault();
+      await api('/api/admin/series', { method: 'POST', body: JSON.stringify({ name: e.target.name.value }) });
+      switchTab('taxonomy');
+    };
+    el.querySelectorAll('[data-del-cat]').forEach((b) => (b.onclick = async () => { await api(`/api/admin/categories/${b.dataset.delCat}`, { method: 'DELETE' }); switchTab('taxonomy'); }));
+    el.querySelectorAll('[data-del-ser]').forEach((b) => (b.onclick = async () => { await api(`/api/admin/series/${b.dataset.delSer}`, { method: 'DELETE' }); switchTab('taxonomy'); }));
+    el.querySelectorAll('[data-del-tag]').forEach((b) => (b.onclick = async (e) => { e.preventDefault(); await api(`/api/admin/tags/${b.dataset.delTag}`, { method: 'DELETE' }); switchTab('taxonomy'); }));
+  }
+
+  async function renderCommentsAndLinks(el) {
+    const [{ comments }, { links }] = await Promise.all([api('/api/admin/comments'), api('/api/admin/links')]);
+    el.innerHTML = `
+      <div class="card" style="padding:14px;margin-bottom:14px;">
+        <h3 style="margin:0 0 10px;">评论审核（${comments.length}）</h3>
+        ${comments.map((c) => `
+          <div style="border-bottom:1px solid rgba(148,163,184,.15);padding:8px 0;display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+            <div>
+              <strong>${esc(c.nickname)}</strong> ${c.parent_id ? `<span class="badge small">回复 #${c.parent_id}</span>` : ''} <span class="muted small">评于《${esc(c.post_title)}》 · 状态：${esc(c.status)}</span>
+              <div class="small" style="margin-top:4px;">${esc(c.content)}</div>
+            </div>
+            <div style="display:flex;gap:6px;">
+              ${c.status !== 'approved' ? `<button class="btn small" data-cm-ok="${c.id}">通过</button>` : ''}
+              <button class="btn small" data-cm-del="${c.id}" style="color:#ef4444;">删除</button>
+            </div>
+          </div>`).join('') || '<p class="muted small">暂无评论</p>'}
+      </div>
+      <div class="card" style="padding:14px;">
+        <h3 style="margin:0 0 10px;">友链管理（${links.length}）</h3>
+        <form id="lk-form" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;margin-bottom:12px;">
+          <input name="name" placeholder="站点名称" required />
+          <input name="url" placeholder="https://..." required />
+          <input name="category" placeholder="分类" value="技术博客" />
+          <input name="description" placeholder="简介" />
+          <button class="btn btn-primary small">添加友链</button>
+        </form>
+        ${links.map((l) => `
+          <div style="border-bottom:1px solid rgba(148,163,184,.15);padding:8px 0;display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+            <div><strong>${esc(l.name)}</strong> <a href="${esc(l.url)}" target="_blank" class="small muted">${esc(l.url)}</a> <span class="badge small">${esc(l.status)}</span></div>
+            <div style="display:flex;gap:6px;">
+              ${l.status !== 'approved' ? `<button class="btn small" data-lk-ok="${l.id}">通过</button>` : ''}
+              <button class="btn small" data-lk-del="${l.id}" style="color:#ef4444;">删除</button>
+            </div>
+          </div>`).join('')}
+      </div>`;
+    document.getElementById('lk-form').onsubmit = async (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      await api('/api/admin/links', { method: 'POST', body: JSON.stringify(Object.fromEntries(fd.entries())) });
+      switchTab('comments');
+    };
+    el.querySelectorAll('[data-cm-ok]').forEach((b) => (b.onclick = async () => { await api(`/api/admin/comments/${b.dataset.cmOk}`, { method: 'PATCH', body: JSON.stringify({ status: 'approved' }) }); switchTab('comments'); }));
+    el.querySelectorAll('[data-cm-del]').forEach((b) => (b.onclick = async () => { await api(`/api/admin/comments/${b.dataset.cmDel}`, { method: 'DELETE' }); switchTab('comments'); }));
+    el.querySelectorAll('[data-lk-ok]').forEach((b) => (b.onclick = async () => { await api(`/api/admin/links/${b.dataset.lkOk}`, { method: 'PATCH', body: JSON.stringify({ status: 'approved' }) }); switchTab('comments'); }));
+    el.querySelectorAll('[data-lk-del]').forEach((b) => (b.onclick = async () => { await api(`/api/admin/links/${b.dataset.lkDel}`, { method: 'DELETE' }); switchTab('comments'); }));
+  }
+
+  async function renderProjects(el) {
+    const { projects } = await api('/api/admin/projects');
+    el.innerHTML = `
+      <div class="card" style="padding:14px;margin-bottom:14px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+          <h3 style="margin:0;">开源项目与作品管理（展示于 /about/）</h3>
+          <a class="btn small" href="/about/" target="_blank">预览关于页</a>
+        </div>
+        <form id="proj-form" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;margin-bottom:14px;">
+          <input name="name" placeholder="项目名称 *" required />
+          <input name="url" placeholder="项目链接 https://..." />
+          <input name="tags" placeholder="标签（逗号分隔）" />
+          <input name="status" placeholder="状态" value="active" />
+          <input name="description" placeholder="一句话介绍" style="grid-column:1 / -1;" />
+          <button class="btn btn-primary small" style="justify-self:start;">+ 添加项目卡片</button>
+        </form>
+        ${projects.map((p) => `
+          <div style="display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid rgba(148,163,184,.15);gap:10px;flex-wrap:wrap;">
+            <div>
+              <strong>${esc(p.name)}</strong> <span class="badge small">${esc(p.status)}</span>
+              <div class="muted small">${esc(p.description)} · ${esc(p.tags)}</div>
+            </div>
+            <button class="btn small" data-del-proj="${p.id}" style="color:#ef4444;">删除</button>
+          </div>`).join('') || '<p class="muted small">暂无项目</p>'}
+      </div>
+      <p class="muted small">个人简介、头衔、技能标签与经历时间线可在「⚙️ 站点设置 -> 关于我」分组中可视化修改。</p>`;
+    document.getElementById('proj-form').onsubmit = async (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      await api('/api/admin/projects', { method: 'POST', body: JSON.stringify(Object.fromEntries(fd.entries())) });
+      toast('已添加项目卡片', 'ok');
+      switchTab('projects');
+    };
+    el.querySelectorAll('[data-del-proj]').forEach((b) => (b.onclick = async () => {
+      await api(`/api/admin/projects/${b.dataset.delProj}`, { method: 'DELETE' });
+      switchTab('projects');
+    }));
+  }
+
+  async function renderCMS(el) {
+    const [{ pages }, { links }, { entries }] = await Promise.all([
+      api('/api/admin/pages'),
+      api('/api/admin/short-links'),
+      api('/api/admin/guestbook'),
+    ]);
+    el.innerHTML = `
+      <div class="card" style="padding:14px;margin-bottom:14px;">
+        <h3 style="margin:0 0 10px;">📄 自定义独立单页（访问路径 /p/slug/）</h3>
+        <form id="pg-form" style="display:grid;gap:8px;margin-bottom:12px;">
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <input name="title" placeholder="页面标题 *" required />
+            <input name="slug" placeholder="路径 slug（如 uses / sponsor）" required />
+          </div>
+          <textarea name="content_md" rows="4" placeholder="支持 Markdown 正文…"></textarea>
+          <button class="btn btn-primary small" style="justify-self:start;">保存单页</button>
+        </form>
+        ${pages.map((p) => `<div style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid rgba(148,163,184,.12);"><span><strong>${esc(p.title)}</strong> <a href="/p/${encodeURIComponent(p.slug)}/" target="_blank" class="small muted">/p/${esc(p.slug)}/</a></span><button class="btn small" data-del-pg="${p.id}" style="color:#ef4444;">删</button></div>`).join('')}
+      </div>
+      <div class="card" style="padding:14px;margin-bottom:14px;">
+        <h3 style="margin:0 0 10px;">🔗 短链与跳转统计（/go/短码）</h3>
+        <form id="sl-form" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+          <input name="code" placeholder="短码（如 github）" style="width:140px;" required />
+          <input name="target_url" placeholder="目标 URL https://..." style="flex:1;min-width:200px;" required />
+          <input name="label" placeholder="备注" style="width:140px;" />
+          <button class="btn btn-primary small">创建短链</button>
+        </form>
+        ${links.map((l) => `<div style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid rgba(148,163,184,.12);gap:8px;flex-wrap:wrap;"><span><strong>/go/${esc(l.code)}</strong> → <a href="${esc(l.target_url)}" target="_blank" class="small muted">${esc(l.target_url)}</a> <span class="badge small">点击 ${l.clicks}</span></span><button class="btn small" data-del-sl="${l.id}" style="color:#ef4444;">删</button></div>`).join('')}
+      </div>
+      <div class="card" style="padding:14px;">
+        <h3 style="margin:0 0 10px;">💬 访客留言板管理（${entries.length}）</h3>
+        ${entries.map((e) => `<div style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid rgba(148,163,184,.12);gap:8px;"><div><strong>${esc(e.nickname)}</strong>：<span class="small">${esc(e.content)}</span></div><button class="btn small" data-del-gb="${e.id}" style="color:#ef4444;">删</button></div>`).join('') || '<p class="muted small">暂无留言</p>'}
+      </div>`;
+    document.getElementById('pg-form').onsubmit = async (e) => {
+      e.preventDefault();
+      await api('/api/admin/pages', { method: 'POST', body: JSON.stringify(Object.fromEntries(new FormData(e.target).entries())) });
+      toast('单页已保存', 'ok');
+      switchTab('cms');
+    };
+    document.getElementById('sl-form').onsubmit = async (e) => {
+      e.preventDefault();
+      await api('/api/admin/short-links', { method: 'POST', body: JSON.stringify(Object.fromEntries(new FormData(e.target).entries())) });
+      toast('短链已创建', 'ok');
+      switchTab('cms');
+    };
+    el.querySelectorAll('[data-del-pg]').forEach((b) => (b.onclick = async () => { await api(`/api/admin/pages/${b.dataset.delPg}`, { method: 'DELETE' }); switchTab('cms'); }));
+    el.querySelectorAll('[data-del-sl]').forEach((b) => (b.onclick = async () => { await api(`/api/admin/short-links/${b.dataset.delSl}`, { method: 'DELETE' }); switchTab('cms'); }));
+    el.querySelectorAll('[data-del-gb]').forEach((b) => (b.onclick = async () => { await api(`/api/admin/guestbook/${b.dataset.delGb}`, { method: 'DELETE' }); switchTab('cms'); }));
+  }
+
+  async function renderUploads(el) {
+    const { files } = await api('/api/admin/uploads');
+    el.innerHTML = `
+      <div class="card" style="padding:14px;margin-bottom:14px;">
+        <h3 style="margin:0 0 8px;">上传图片</h3>
+        <input type="file" id="upload-input" accept="image/png,image/jpeg,image/gif,image/webp,image/svg+xml" />
+        <span class="muted small"> 支持 png/jpg/gif/webp/svg，上传后自动返回站内 URL。</span>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:12px;">
+        ${files.map((f) => `
+          <div class="card" style="padding:8px;">
+            <img src="${esc(f.url)}" alt="${esc(f.name)}" style="width:100%;height:110px;object-fit:cover;border-radius:6px;" />
+            <div class="muted small" style="margin:6px 0;word-break:break-all;">${fmtBytes(f.sizeBytes)}</div>
+            <button class="btn small" style="width:100%;" data-copy-url="${esc(f.url)}">复制 URL</button>
+          </div>`).join('') || '<p class="muted small">暂无上传文件</p>'}
+      </div>`;
+    document.getElementById('upload-input').onchange = (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = async () => {
+        try {
+          const res = await api('/api/admin/uploads', {
+            method: 'POST',
+            body: JSON.stringify({ filename: file.name, dataBase64: reader.result }),
+          });
+          toast(`上传成功：${res.url}`, 'ok');
+          switchTab('uploads');
+        } catch (err) {
+          toast(err.message, 'err');
+        }
+      };
+      reader.readAsDataURL(file);
+    };
+    el.querySelectorAll('[data-copy-url]').forEach((b) => {
+      b.onclick = () => navigator.clipboard.writeText(b.dataset.copyUrl).then(() => toast('已复制 URL', 'ok'));
+    });
+  }
+
+  async function renderAI(el) {
+    const [info, { reports }, qaTop] = await Promise.all([
+      api('/api/admin/ai/presets'),
+      api('/api/admin/ai/reports'),
+      api('/api/admin/ai/qa-top'),
+    ]);
+    el.innerHTML = `
+      <div class="card" style="padding:14px;margin-bottom:14px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+          <h3 style="margin:0;">🤖 AI 对话式运维终端（AIOps）</h3>
+          <span class="badge small">${info.live ? '🟢 在线 LLM 已连接' : '🟡 离线规则巡检兜底'}</span>
+        </div>
+        <div id="ai-chat-box" style="margin:12px 0;padding:10px;border-radius:8px;background:rgba(148,163,184,.08);max-height:260px;overflow-y:auto;display:grid;gap:8px;">
+          ${state.aiChatHistory.length
+            ? state.aiChatHistory.map((m) => `<div style="padding:6px 10px;border-radius:6px;background:${m.role === 'user' ? 'rgba(118,128,249,.18)' : 'rgba(16,185,129,.1)'};white-space:pre-wrap;font-size:13px;"><strong>${m.role === 'user' ? '我' : 'AIOps'}：</strong>${esc(m.content)}</div>`).join('')
+            : '<div class="muted small">可以直接追问运行状态、4xx/5xx 原因、排查命令或优化建议…</div>'}
+        </div>
+        <form id="ai-chat-form" style="display:flex;gap:8px;margin-bottom:10px;">
+          <input id="ai-chat-in" placeholder="例如：当前有哪些异常 IP？内存是否健康？" required />
+          <button class="btn btn-primary small" type="submit">发送</button>
+          <button class="btn small" type="button" id="ai-chat-clear">清空</button>
+        </form>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="btn small" data-diag="health">快速健康巡检</button>
+          <button class="btn small" data-diag="access">分析访问日志</button>
+          <button class="btn small" data-diag="audit">归因操作审计</button>
+          <button class="btn small" id="btn-gen-report">生成并保存巡检日报</button>
+          <button class="btn small" id="btn-ai-test">测试模型连通性</button>
+        </div>
+      </div>
+      <div class="card" style="padding:14px;margin-bottom:14px;">
+        <h4 style="margin:0 0 10px;">可控运维动作（需二次确认并记录审计日志）</h4>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="btn small" id="act-backup">创建数据库快照备份</button>
+          <button class="btn small" id="act-prune">清理过期日志</button>
+          <button class="btn small" id="act-block">临时封禁可疑 IP</button>
+          <button class="btn small" id="act-hook">测试 Webhook 告警</button>
+        </div>
+      </div>
+      <div class="card" style="padding:14px;">
+        <h4 style="margin:0 0 10px;">📑 AI 巡检历史报告（${reports.length}）</h4>
+        ${reports.map((r) => `
+          <details style="border-bottom:1px solid rgba(148,163,184,.15);padding:6px 0;">
+            <summary style="cursor:pointer;font-size:13px;"><strong>${esc(r.title)}</strong> <span class="badge small">${esc(r.mode)}</span> <span class="muted small">${esc(String(r.created_at).slice(0, 16).replace('T', ' '))}</span></summary>
+            <pre style="white-space:pre-wrap;font-size:12px;margin:8px 0 0;">${esc(r.content)}</pre>
+          </details>`).join('') || '<p class="muted small">暂无历史巡检报告，点击上方「生成并保存巡检日报」立即创建。</p>'}
+      </div>
+      <div class="card" style="padding:14px;margin-top:14px;">
+        <h4 style="margin:0 0 10px;">🔥 站内 AI 问答热门问题 Top 20（选题参考）</h4>
+        ${(qaTop.items || []).map((q) => `<div style="display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px solid rgba(148,163,184,.1);font-size:13px;"><span>${esc(q.question)}</span><span class="badge small">${q.hits} 次</span></div>`).join('') || '<p class="muted small">暂无读者提问记录。</p>'}
+      </div>`;
+
+    document.getElementById('ai-chat-form').onsubmit = async (e) => {
+      e.preventDefault();
+      const input = document.getElementById('ai-chat-in');
+      const msg = input.value.trim();
+      if (!msg) return;
+      input.value = '';
+      state.aiChatHistory.push({ role: 'user', content: msg });
+      const res = await api('/api/admin/ai/chat', {
+        method: 'POST',
+        body: JSON.stringify({ message: msg, history: state.aiChatHistory.slice(-10) }),
+      });
+      state.aiChatHistory.push({ role: 'assistant', content: res.reply });
+      switchTab('ai');
+    };
+    document.getElementById('ai-chat-clear').onclick = () => { state.aiChatHistory = []; switchTab('ai'); };
+    el.querySelectorAll('[data-diag]').forEach((b) => {
+      b.onclick = async () => {
+        const r = await api('/api/admin/ai/diagnose', { method: 'POST', body: JSON.stringify({ kind: b.dataset.diag }) });
+        state.aiChatHistory.push({ role: 'assistant', content: r.content });
+        switchTab('ai');
+      };
+    });
+    document.getElementById('btn-gen-report').onclick = async () => {
+      const notify = confirm('是否同时推送这份巡检报告到已配置的 Webhook？（取消则仅保存记录）');
+      await api('/api/admin/ai/reports/generate', { method: 'POST', body: JSON.stringify({ reportType: 'manual', notify }) });
+      toast('已生成并保存巡检报告', 'ok');
+      switchTab('ai');
+    };
+    document.getElementById('btn-ai-test').onclick = async () => {
+      const r = await api('/api/admin/ai/test', { method: 'POST' });
+      toast(r.message || r.reply || '连接成功', 'ok');
+    };
+    document.getElementById('act-backup').onclick = async () => {
+      if (!confirm('确认立即创建数据库快照备份？')) return;
+      const r = await api('/api/admin/ai/action', { method: 'POST', body: JSON.stringify({ action: 'backup_db', confirmed: true }) });
+      toast(r.message, 'ok');
+    };
+    document.getElementById('act-prune').onclick = async () => {
+      const days = Number(prompt('清理多少天之前的日志？', '30'));
+      if (!days || !confirm(`确认清理 ${days} 天前的访问与审计日志？`)) return;
+      const r = await api('/api/admin/ai/action', { method: 'POST', body: JSON.stringify({ action: 'prune_logs', days, confirmed: true }) });
+      toast(r.message, 'ok');
+    };
+    document.getElementById('act-block').onclick = async () => {
+      const targetIp = prompt('请输入要临时封禁的可疑 IP：');
+      if (!targetIp || !confirm(`确认封禁 ${targetIp} 24 小时？`)) return;
+      const r = await api('/api/admin/ai/action', { method: 'POST', body: JSON.stringify({ action: 'block_ip', targetIp, hours: 24, confirmed: true }) });
+      toast(r.message, 'ok');
+    };
+    document.getElementById('act-hook').onclick = async () => {
+      if (!confirm('确认发送一条 Webhook 测试告警？')) return;
+      const r = await api('/api/admin/ai/action', { method: 'POST', body: JSON.stringify({ action: 'test_webhook', confirmed: true }) });
+      toast(r.ok ? 'Webhook 发送成功' : (r.error || '发送失败'), r.ok ? 'ok' : 'err');
+    };
+  }
+
+  async function renderLogs(el) {
+    const [{ logs: access }, { logs: audit }, { rules }, { rules: alertRules }] = await Promise.all([
+      api('/api/admin/logs/access?limit=80'),
+      api('/api/admin/logs/audit?limit=80'),
+      api('/api/admin/ip-rules'),
+      api('/api/admin/alerts'),
+    ]);
+    el.innerHTML = `
+      <div class="card" style="padding:14px;margin-bottom:14px;">
+        <h3 style="margin:0 0 10px;">⚡ 异常流量自动告警规则</h3>
+        <form id="alert-form" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;">
+          <input name="name" placeholder="规则名" required style="width:140px;" />
+          <select name="metric" style="width:150px;">
+            <option value="ip_rpm">单 IP 请求高频</option>
+            <option value="status_404_count">单 IP 404 扫描</option>
+            <option value="status_5xx_count">全局 5xx 峰值</option>
+          </select>
+          <input name="threshold" type="number" placeholder="阈值" value="60" style="width:80px;" />
+          <input name="window_sec" type="number" placeholder="窗口(秒)" value="60" style="width:90px;" />
+          <label class="small" style="display:flex;align-items:center;gap:4px;"><input type="checkbox" name="auto_block" /> 自动封禁</label>
+          <button class="btn btn-primary small">添加规则</button>
+        </form>
+        ${alertRules.map((ar) => `
+          <div style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid rgba(148,163,184,.12);gap:8px;flex-wrap:wrap;font-size:13px;">
+            <span><strong>${esc(ar.name)}</strong> · ${esc(ar.metric)} ≥ ${ar.threshold} / ${ar.window_sec}s ${ar.auto_block ? '<span class="badge small">自动封禁</span>' : ''}</span>
+            <div style="display:flex;gap:6px;">
+              <button class="btn small" data-toggle-alert="${ar.id}" data-next="${ar.enabled ? 0 : 1}">${ar.enabled ? '禁用' : '启用'}</button>
+              <button class="btn small" data-del-alert="${ar.id}" style="color:#ef4444;">删</button>
+            </div>
+          </div>`).join('')}
+      </div>
+      <div class="card" style="padding:14px;margin-bottom:14px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+          <h3 style="margin:0;">IP 封禁规则</h3>
+          <form id="ip-form" style="display:flex;gap:6px;flex-wrap:wrap;">
+            <input name="ip" placeholder="IP 地址" style="width:140px;" required />
+            <input name="hours" type="number" placeholder="小时(0永久)" value="24" style="width:110px;" />
+            <input name="reason" placeholder="原因" style="width:160px;" />
+            <button class="btn btn-primary small">封禁</button>
+          </form>
+        </div>
+        ${rules.map((r) => `<div style="display:flex;justify-content:space-between;padding:4px 0;"><span><strong>${esc(r.ip)}</strong> · ${esc(r.reason)} <span class="muted small">${r.expires_at ? `至 ${esc(r.expires_at.slice(0, 16))}` : '永久'}</span></span><button class="btn small" data-unblock="${r.id}">解封</button></div>`).join('') || '<p class="muted small">当前无封禁规则</p>'}
+      </div>
+      <div class="card" style="padding:14px;margin-bottom:14px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+          <h3 style="margin:0;">访问日志（最近 80 条）</h3>
+          <div style="display:flex;gap:6px;">
+            <a class="btn small" href="/api/admin/logs/export?type=access&format=csv">导出 CSV</a>
+            <a class="btn small" href="/api/admin/logs/export?type=access&format=json">导出 JSON</a>
+          </div>
+        </div>
+        <div style="overflow-x:auto;max-height:360px;">
+          <table style="width:100%;border-collapse:collapse;font-size:12px;">
+            <thead><tr style="text-align:left;border-bottom:1px solid rgba(148,163,184,.25);"><th>时间</th><th>IP</th><th>方法</th><th>路径</th><th>状态</th><th>耗时</th></tr></thead>
+            <tbody>
+              ${access.map((l) => `<tr style="border-bottom:1px solid rgba(148,163,184,.1);"><td style="padding:4px;">${esc(String(l.time).slice(5, 19).replace('T', ' '))}</td><td>${esc(l.ip)}</td><td>${esc(l.method)}</td><td style="max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(l.url)}</td><td style="color:${l.status >= 400 ? '#ef4444' : '#10b981'};">${l.status}</td><td>${l.latency_ms}ms</td></tr>`).join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <div class="card" style="padding:14px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+          <h3 style="margin:0;">操作审计日志（最近 80 条）</h3>
+          <a class="btn small" href="/api/admin/logs/export?type=audit&format=csv">导出 CSV</a>
+        </div>
+        <div style="overflow-x:auto;max-height:300px;">
+          <table style="width:100%;border-collapse:collapse;font-size:12px;">
+            <thead><tr style="text-align:left;border-bottom:1px solid rgba(148,163,184,.25);"><th>时间</th><th>操作人</th><th>模块</th><th>动作</th><th>状态</th><th>IP</th></tr></thead>
+            <tbody>
+              ${audit.map((l) => `<tr style="border-bottom:1px solid rgba(148,163,184,.1);"><td style="padding:4px;">${esc(String(l.time).slice(5, 19).replace('T', ' '))}</td><td>${esc(l.operator)}</td><td>${esc(l.module)}</td><td>${esc(l.action)}</td><td>${esc(l.status)}</td><td>${esc(l.ip)}</td></tr>`).join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>`;
+    document.getElementById('alert-form').onsubmit = async (e) => {
+      e.preventDefault();
+      const f = e.target;
+      await api('/api/admin/alerts', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: f.name.value,
+          metric: f.metric.value,
+          threshold: Number(f.threshold.value),
+          window_sec: Number(f.window_sec.value),
+          auto_block: f.auto_block.checked,
+        }),
+      });
+      switchTab('logs');
+    };
+    el.querySelectorAll('[data-toggle-alert]').forEach((b) => (b.onclick = async () => {
+      await api(`/api/admin/alerts/${b.dataset.toggleAlert}`, { method: 'PATCH', body: JSON.stringify({ enabled: b.dataset.next === '1' }) });
+      switchTab('logs');
+    }));
+    el.querySelectorAll('[data-del-alert]').forEach((b) => (b.onclick = async () => {
+      await api(`/api/admin/alerts/${b.dataset.delAlert}`, { method: 'DELETE' });
+      switchTab('logs');
+    }));
+    document.getElementById('ip-form').onsubmit = async (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      await api('/api/admin/ip-rules', { method: 'POST', body: JSON.stringify(Object.fromEntries(fd.entries())) });
+      switchTab('logs');
+    };
+    el.querySelectorAll('[data-unblock]').forEach((b) => (b.onclick = async () => { await api(`/api/admin/ip-rules/${b.dataset.unblock}`, { method: 'DELETE' }); switchTab('logs'); }));
+  }
+
+  async function renderAudit(el) {
+    const [sec, seo] = await Promise.all([api('/api/admin/audit/score'), api('/api/admin/audit/seo')]);
+    const color = sec.score >= 80 ? '#10b981' : sec.score >= 50 ? '#f59e0b' : '#ef4444';
+    el.innerHTML = `
+      <div class="card" style="padding:16px;margin-bottom:14px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+          <div>
+            <h3 style="margin:0;">🛡 安全审计与健康评分</h3>
+            <div class="muted small">当前评级：${esc(sec.level)}</div>
+          </div>
+          <div style="font-size:2rem;font-weight:800;color:${color};">${sec.score} <span style="font-size:1rem;">/ 100</span></div>
+        </div>
+        <div style="height:8px;background:rgba(148,163,184,.2);border-radius:4px;overflow:hidden;margin:12px 0;">
+          <div style="height:100%;width:${sec.score}%;background:${color};"></div>
+        </div>
+        <div style="display:grid;gap:8px;">
+          ${sec.checks.map((c) => `
+            <div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-bottom:1px solid rgba(148,163,184,.12);gap:10px;flex-wrap:wrap;">
+              <div class="small">${c.pass ? '✅' : '⚠️'} <strong>${esc(c.title)}</strong> <span class="muted">(${c.weight} 分)</span><div class="muted" style="margin-left:22px;">${esc(c.tip)}</div></div>
+            </div>`).join('')}
+        </div>
+      </div>
+      <div class="card" style="padding:16px;margin-bottom:14px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+          <h3 style="margin:0;">🧹 死链与孤儿图片巡检</h3>
+          <button class="btn btn-primary small" id="btn-media-scan">开始扫描</button>
+        </div>
+        <div id="media-scan-out" class="small muted">点击「开始扫描」检测文章中失效的站内图片与未引用的孤儿上传文件。</div>
+      </div>
+      <div class="card" style="padding:16px;">
+        <h3 style="margin:0 0 10px;">🔍 旧文 SEO 体检（已扫描 ${seo.scanned} 篇，待优化 ${seo.issueCount} 篇）</h3>
+        ${(seo.issues || []).map((it) => `
+          <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid rgba(148,163,184,.15);gap:10px;flex-wrap:wrap;">
+            <div class="small">
+              <strong>${esc(it.title)}</strong> <span style="color:#f59e0b;">[${esc(it.problems.join('、'))}]</span>
+              <div class="muted" style="margin-top:2px;">建议摘要：${esc(it.suggestedSummary)}</div>
+            </div>
+            <button class="btn small" data-seo-apply="${it.id}" data-seo-sum="${esc(it.suggestedSummary)}" data-seo-tags="${esc((it.suggestedTags || []).join(','))}">一键回填</button>
+          </div>`).join('') || '<p class="muted small">太棒了，所有已发布文章 SEO 完整度良好！</p>'}
+      </div>`;
+    document.getElementById('btn-media-scan').onclick = async () => {
+      const box = document.getElementById('media-scan-out');
+      box.textContent = '扫描中…';
+      const res = await api('/api/admin/audit/media-scan', { method: 'POST' });
+      box.innerHTML = `
+        <div style="margin-bottom:8px;">已上传文件：<strong>${res.totalUploads}</strong> · 已引用：<strong>${res.usedCount}</strong> · 孤儿文件：<strong>${res.orphanFiles.length}</strong> · 缺失图片引用：<strong>${res.missingUploads.length}</strong> · 外链数：<strong>${res.externalLinkCount}</strong></div>
+        ${res.orphanFiles.length ? `<button class="btn small" id="btn-clean-orphans" style="color:#ef4444;">一键清理 ${res.orphanFiles.length} 个孤儿图片</button>` : ''}`;
+      const cleanBtn = document.getElementById('btn-clean-orphans');
+      if (cleanBtn) {
+        cleanBtn.onclick = async () => {
+          if (!confirm(`确认永久删除 ${res.orphanFiles.length} 个未被引用的图片？`)) return;
+          const cr = await api('/api/admin/audit/media-clean', {
+            method: 'POST',
+            body: JSON.stringify({ confirmed: true, names: res.orphanFiles.map((f) => f.name) }),
+          });
+          toast(`已清理 ${cr.deleted} 个孤儿图片`, 'ok');
+          document.getElementById('btn-media-scan').click();
+        };
+      }
+    };
+    el.querySelectorAll('[data-seo-apply]').forEach((b) => {
+      b.onclick = async () => {
+        await api('/api/admin/audit/seo/apply', {
+          method: 'POST',
+          body: JSON.stringify({
+            id: Number(b.dataset.seoApply),
+            summary: b.dataset.seoSum,
+            tags: String(b.dataset.seoTags || '').split(',').filter(Boolean),
+          }),
+        });
+        toast('SEO 建议已回填', 'ok');
+        switchTab('audit');
+      };
+    });
+  }
+
+  async function renderDeployGen(el) {
+    el.innerHTML = `
+      <div class="card" style="padding:16px;">
+        <h3 style="margin:0 0 10px;">🧰 Nginx / Caddy / Docker Compose 配置生成器</h3>
+        <form id="dg-form" style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:14px;">
+          <input name="domain" value="blog.example.com" placeholder="域名" style="width:200px;" />
+          <input name="port" type="number" value="3000" placeholder="端口" style="width:90px;" />
+          <label class="small"><input type="checkbox" name="https" checked /> 启用 HTTPS</label>
+          <label class="small"><input type="checkbox" name="cdn" /> 经过 Cloudflare CDN</label>
+          <button class="btn btn-primary small" type="submit">生成配置</button>
+        </form>
+        <div id="dg-out" style="display:grid;gap:12px;"></div>
+      </div>`;
+    const run = async () => {
+      const f = document.getElementById('dg-form');
+      const res = await api('/api/admin/tools/config-gen', {
+        method: 'POST',
+        body: JSON.stringify({ domain: f.domain.value, port: Number(f.port.value), https: f.https.checked, cdn: f.cdn.checked }),
+      });
+      document.getElementById('dg-out').innerHTML = [
+        ['Nginx 配置 (nginx.conf)', res.nginx],
+        ['Caddy 配置 (Caddyfile)', res.caddy],
+        ['Docker Compose 片段', res.compose],
+      ].map(([title, code]) => `
+        <div>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+            <strong class="small">${esc(title)}</strong>
+            <button type="button" class="btn small" data-dg-copy="${esc(code)}">复制</button>
+          </div>
+          <pre class="ai-output" style="margin:0;white-space:pre-wrap;">${esc(code)}</pre>
+        </div>`).join('');
+      document.querySelectorAll('[data-dg-copy]').forEach((b) => {
+        b.onclick = () => navigator.clipboard.writeText(b.dataset.dgCopy).then(() => toast('已复制配置', 'ok'));
+      });
+    };
+    document.getElementById('dg-form').onsubmit = (e) => { e.preventDefault(); run(); };
+    run();
+  }
+
+  async function renderBackups(el) {
+    const { backups } = await api('/api/admin/backups');
+    el.innerHTML = `
+      <div class="card" style="padding:14px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;flex-wrap:wrap;gap:8px;">
+          <h3 style="margin:0;">数据库快照备份与一键恢复</h3>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="btn small" id="btn-s3-test">测试 S3/OSS 配置</button>
+            <button class="btn btn-primary small" id="btn-mk-bk">+ 立即创建快照</button>
+          </div>
+        </div>
+        ${backups.map((b) => {
+          const fname = b.fileName || b.name;
+          const sz = b.size ?? b.sizeBytes ?? 0;
+          return `
+            <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid rgba(148,163,184,.15);gap:8px;flex-wrap:wrap;">
+              <span>${esc(fname)} <span class="muted small">(${fmtBytes(sz)})</span></span>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <a class="btn small" href="/api/admin/backups/${encodeURIComponent(fname)}">下载</a>
+                <button class="btn small" data-s3-up="${esc(fname)}">上传 S3</button>
+                <button class="btn small" data-restore-bk="${esc(fname)}">一键恢复</button>
+              </div>
+            </div>`;
+        }).join('') || '<p class="muted small">暂无备份快照</p>'}
+      </div>`;
+    document.getElementById('btn-mk-bk').onclick = async () => {
+      await api('/api/admin/backups', { method: 'POST' });
+      toast('备份快照创建成功', 'ok');
+      switchTab('backups');
+    };
+    document.getElementById('btn-s3-test').onclick = async () => {
+      try {
+        const r = await api('/api/admin/backups/s3-test', { method: 'POST' });
+        toast(r.message, 'ok');
+      } catch (err) {
+        toast(err.message, 'err');
+      }
+    };
+    el.querySelectorAll('[data-s3-up]').forEach((b) => (b.onclick = async () => {
+      try {
+        const r = await api('/api/admin/backups/s3-upload', { method: 'POST', body: JSON.stringify({ fileName: b.dataset.s3Up }) });
+        toast(`已上传至 S3：${r.key}`, 'ok');
+      } catch (err) {
+        toast(err.message, 'err');
+      }
+    }));
+    el.querySelectorAll('[data-restore-bk]').forEach((b) => (b.onclick = async () => {
+      const name = b.dataset.restoreBk;
+      if (!confirm(`确认从快照 ${name} 恢复数据库？恢复前系统会自动先备份一份当前数据库。`)) return;
+      const r = await api('/api/admin/backups/restore', { method: 'POST', body: JSON.stringify({ fileName: name, confirmed: true }) });
+      toast(r.message, 'ok');
+      switchTab('backups');
+    }));
+  }
+
+  async function renderSettings(el) {
+    const data = await api('/api/admin/settings');
+    state.aiPresets = data.aiPresets || {};
+    const groups = {};
+    for (const item of data.settings) {
+      const g = item.group || 'site';
+      if (!groups[g]) groups[g] = [];
+      groups[g].push(item);
+    }
+    const groupNames = {
+      site: '基础信息',
+      theme: '品牌与主题',
+      nav: '导航与社交',
+      blog: '博客与社区',
+      ai: 'AI 运维与模型配置',
+      ops: '定时巡检与自动备份',
+      about: '关于我 / 简历展示',
+      security: '安全设置',
+      webhook: 'Webhook 告警通知',
+      smtp: 'SMTP 邮件通知',
+      s3: '远程 S3 异地备份',
+    };
+
+    el.innerHTML = `
+      <form id="settings-form" style="display:grid;gap:14px;">
+        ${Object.entries(groups).map(([g, items]) => `
+          <div class="card" style="padding:14px;">
+            <h3 style="margin:0 0 10px;">${esc(groupNames[g] || g)}</h3>
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px;">
+              ${items.map((it) => {
+                const opts = it.options || [];
+                let field = '';
+                if (it.type === 'select') {
+                  field = `<select name="${esc(it.key)}">${opts.map((o) => `<option value="${esc(o)}" ${it.value === o ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>`;
+                } else if (it.type === 'textarea' || it.type === 'json') {
+                  field = `<textarea name="${esc(it.key)}" rows="3">${esc(it.value)}</textarea>`;
+                } else if (it.type === 'password') {
+                  field = `<input type="password" name="${esc(it.key)}" value="" placeholder="${it.value ? '已保存（留空保持不变）' : '未配置'}" />`;
+                } else {
+                  field = `<input type="${it.type === 'number' ? 'number' : it.type === 'color' ? 'color' : 'text'}" name="${esc(it.key)}" value="${esc(it.value)}" />`;
+                }
+                return `<div><label class="small muted" style="display:block;margin-bottom:4px;">${esc(it.label || it.key)}</label>${field}</div>`;
+              }).join('')}
+            </div>
+            ${g === 'ai' ? '<p class="muted small" style="margin:8px 0 0;">提示：切换「AI 厂商预设」可自动填入参考 Base URL 与推荐模型名。</p>' : ''}
+            ${g === 'webhook' ? '<div style="margin-top:10px;"><button type="button" class="btn small" id="btn-test-hook">测试 Webhook 连通性</button></div>' : ''}
+          </div>`).join('')}
+        <div style="display:flex;justify-content:flex-end;">
+          <button type="submit" class="btn btn-primary">保存全部设置</button>
+        </div>
+      </form>`;
+
+    const form = document.getElementById('settings-form');
+    const provSel = form.querySelector('[name="ai.provider"]');
+    if (provSel) {
+      provSel.addEventListener('change', () => {
+        const preset = state.aiPresets[provSel.value];
+        if (!preset) return;
+        const baseInput = form.querySelector('[name="ai.baseUrl"]');
+        const modelInput = form.querySelector('[name="ai.model"]');
+        if (baseInput && preset.baseUrl) baseInput.value = preset.baseUrl;
+        if (modelInput && preset.model) modelInput.value = preset.model;
+      });
+    }
+    const hookBtn = document.getElementById('btn-test-hook');
+    if (hookBtn) {
+      hookBtn.onclick = async () => {
+        try {
+          const r = await api('/api/admin/webhook/test', { method: 'POST' });
+          toast(r.ok ? 'Webhook 测试成功' : (r.error || '发送失败'), r.ok ? 'ok' : 'err');
+        } catch (err) {
+          toast(err.message, 'err');
+        }
+      };
+    }
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const payload = {};
+      for (const item of data.settings) {
+        const input = form.querySelector(`[name="${item.key}"]`);
+        if (!input) continue;
+        if (item.type === 'password' && !input.value.trim()) continue;
+        payload[item.key] = input.value;
+      }
+      try {
+        await api('/api/admin/settings', { method: 'PUT', body: JSON.stringify({ settings: payload }) });
+        toast('全部设置已保存并立即生效', 'ok');
+      } catch (err) {
+        toast(err.message, 'err');
+      }
+    });
+  }
+
+  boot();
+})();
