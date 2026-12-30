@@ -45,7 +45,7 @@ export function renderLayout({ title, description = '', settings = {}, activeNav
   <link rel="alternate" type="application/rss+xml" title="${escapeHtml(siteTitle)}" href="/rss.xml" />
   <meta name="theme-color" content="#0b1020" media="(prefers-color-scheme: dark)" />
   <meta name="theme-color" content="#f4f6fb" media="(prefers-color-scheme: light)" />
-  <link rel="stylesheet" href="/css/app.css?v=20261230f" />
+  <link rel="stylesheet" href="/css/app.css?v=20261230g" />
   <style>:root { --brand-indigo: ${escapeHtml(accent)}; }</style>
   <script>
     (function () {
@@ -112,6 +112,99 @@ export function renderLayout({ title, description = '', settings = {}, activeNav
         el.textContent = String(msg);
         wrap.appendChild(el);
         setTimeout(function () { el.remove(); }, 3400);
+      };
+      // 全局安全 Markdown 渲染器（前后台通用：AI 报告、聊天、弹窗、问答、日志解读）
+      window.auraRenderMd = function (src) {
+        var raw = String(src == null ? '' : src).replace(/\r\n/g, '\n');
+        function escM(t) {
+          return String(t || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+        }
+        var blocks = [];
+        // 1. 先提取 fenced code blocks 避免被行内规则破坏
+        raw = raw.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, function (_, lang, code) {
+          var idx = blocks.length;
+          blocks.push(
+            '<div class="code-block md-mini-code"><div class="code-head"><span>' + escM(lang || 'text') + '</span>'
+            + '<button type="button" class="copy-btn" data-copy-code="1">复制</button></div>'
+            + '<pre><code>' + escM(code.replace(/\n$/, '')) + '</code></pre></div>'
+          );
+          return '\n@@AURABLOCK' + idx + '@@\n';
+        });
+        // 2. 转义剩余文本
+        var lines = escM(raw).split('\n');
+        function inline(s) {
+          return s
+            .replace(/`([^`\n]+)`/g, '<code>$1</code>')
+            .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
+            .replace(/\*([^*\n]+)\*/g, '<em>$1</em>')
+            .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+|\/[^\s)]*)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+        }
+        var out = [];
+        var inUl = false;
+        var inOl = false;
+        var inTable = false;
+        function closeLists() {
+          if (inUl) { out.push('</ul>'); inUl = false; }
+          if (inOl) { out.push('</ol>'); inOl = false; }
+          if (inTable) { out.push('</tbody></table></div>'); inTable = false; }
+        }
+        for (var i = 0; i < lines.length; i++) {
+          var ln = lines[i];
+          var trimmed = ln.trim();
+          var bm = trimmed.match(/^@@AURABLOCK(\d+)@@$/);
+          if (bm) { closeLists(); out.push(blocks[Number(bm[1])] || ''); continue; }
+          if (!trimmed) { closeLists(); continue; }
+          if (/^---+$/.test(trimmed)) { closeLists(); out.push('<hr />'); continue; }
+          var hm = trimmed.match(/^(#{1,4})\s+(.+)$/);
+          if (hm) {
+            closeLists();
+            var lv = Math.min(4, Math.max(2, hm[1].length));
+            out.push('<h' + lv + '>' + inline(hm[2]) + '</h' + lv + '>');
+            continue;
+          }
+          if (/^&gt;\s?/.test(trimmed)) {
+            closeLists();
+            out.push('<blockquote>' + inline(trimmed.replace(/^&gt;\s?/, '')) + '</blockquote>');
+            continue;
+          }
+          // 表格行
+          if (/^\|.+\|$/.test(trimmed)) {
+            if (/^\|[\s:|-]+\|$/.test(trimmed)) continue;
+            var cells = trimmed.slice(1, -1).split('|').map(function (c) { return inline(c.trim()); });
+            if (!inTable) {
+              closeLists();
+              inTable = true;
+              out.push('<div class="md-table-wrap"><table><thead><tr>' + cells.map(function (c) { return '<th>' + c + '</th>'; }).join('') + '</tr></thead><tbody>');
+            } else {
+              out.push('<tr>' + cells.map(function (c) { return '<td>' + c + '</td>'; }).join('') + '</tr>');
+            }
+            continue;
+          }
+          var ulm = trimmed.match(/^[-*]\s+(.+)$/);
+          if (ulm) {
+            if (inOl) { out.push('</ol>'); inOl = false; }
+            if (inTable) { out.push('</tbody></table></div>'); inTable = false; }
+            if (!inUl) { out.push('<ul>'); inUl = true; }
+            out.push('<li>' + inline(ulm[1]) + '</li>');
+            continue;
+          }
+          var olm = trimmed.match(/^\d+\.\s+(.+)$/);
+          if (olm) {
+            if (inUl) { out.push('</ul>'); inUl = false; }
+            if (inTable) { out.push('</tbody></table></div>'); inTable = false; }
+            if (!inOl) { out.push('<ol>'); inOl = true; }
+            out.push('<li>' + inline(olm[1]) + '</li>');
+            continue;
+          }
+          closeLists();
+          out.push('<p>' + inline(ln) + '</p>');
+        }
+        closeLists();
+        return out.join('');
+      };
+      window.auraScrollBottom = function (el) {
+        if (!el) return;
+        requestAnimationFrame(function () { el.scrollTop = el.scrollHeight; });
       };
       // 全局兼容复制（支持 HTTPS/localhost 与 HTTP 局域网 IP）
       window.auraCopy = function (text, okMsg) {
@@ -747,7 +840,7 @@ export function renderQAPage({ settings }) {
         <input id="qa-input" placeholder="例如：SQLite 为什么适合单机博客？怎么部署？" required />
         <button class="btn btn-primary" type="submit">提问</button>
       </form>
-      <div id="qa-result" class="ai-output muted">输入问题开始检索…</div>
+      <div id="qa-result" class="ai-output md-render prose muted" style="height:360px;overflow-y:auto;">输入问题开始检索…</div>
       <div id="qa-sources" style="margin-top:14px;display:grid;gap:8px;"></div>
     </div>`;
   const extraScript = `<script>
@@ -757,12 +850,15 @@ export function renderQAPage({ settings }) {
       var out = document.getElementById('qa-result');
       var srcBox = document.getElementById('qa-sources');
       if (!q) return;
-      out.textContent = '思考中…';
+      out.classList.remove('muted');
+      out.innerHTML = '<p>正在检索站内知识库并生成回答…</p>';
       srcBox.innerHTML = '';
       fetch('/api/ai/qa', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question: q }) })
         .then(function (r) { return r.json(); })
         .then(function (d) {
-          out.textContent = d.content || d.error || '暂无结果';
+          var txt = d.content || d.error || '暂无结果';
+          out.innerHTML = window.auraRenderMd ? window.auraRenderMd(txt) : txt;
+          if (window.auraScrollBottom) window.auraScrollBottom(out);
           var srcs = d.sources || [];
           if (srcs.length) {
             srcBox.innerHTML = '<div class="small muted">📎 引用来源文章：</div>' + srcs.map(function (s) {
@@ -1022,6 +1118,6 @@ export function renderAdminPage({ settings }) {
     settings,
     activeNav: '/admin/',
     bodyHtml,
-    extraScript: '<script src="/js/admin.js?v=20261230s"></script>',
+    extraScript: '<script src="/js/admin.js?v=20261230t"></script>',
   });
 }

@@ -274,7 +274,7 @@
             <button type="button" class="btn small btn-primary" id="aim-close">关闭</button>
           </div>
         </div>
-        <div class="code-viewer"><pre id="aim-out" style="max-height:58vh;white-space:pre-wrap;">正在调用 AI 分析…</pre></div>
+        <div id="aim-out" class="md-render prose fixed-scroll-lg">正在调用 AI 分析…</div>
       </div>`;
     document.body.appendChild(modal);
     const close = () => modal.remove();
@@ -285,10 +285,12 @@
         ? await api('/api/admin/ai/chat', { method: 'POST', body: JSON.stringify({ message, history: [] }) })
         : await api('/api/admin/ai/diagnose', { method: 'POST', body: JSON.stringify({ kind }) });
       const text = r.reply || r.content || JSON.stringify(r, null, 2);
-      document.getElementById('aim-out').textContent = text;
+      const outEl = document.getElementById('aim-out');
+      outEl.innerHTML = window.auraRenderMd ? window.auraRenderMd(text) : esc(text);
+      if (window.auraScrollBottom) window.auraScrollBottom(outEl);
       document.getElementById('aim-copy').onclick = () => window.auraCopy(text, '已复制 AI 分析结果 ✓');
     } catch (err) {
-      document.getElementById('aim-out').textContent = `AI 分析失败：${err.message}`;
+      document.getElementById('aim-out').innerHTML = `<p style="color:var(--danger);">AI 分析失败：${esc(err.message)}</p>`;
     }
   }
 
@@ -1736,16 +1738,16 @@
         <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;">
           ${quickPrompts.map((p) => `<button type="button" class="btn small ai-quick-btn" data-prompt="${esc(p)}">${esc(p)}</button>`).join('')}
         </div>
-        <div id="ai-chat-box" style="margin:10px 0;padding:12px;border-radius:10px;background:rgba(15,23,42,.04);border:1px solid var(--border);max-height:420px;overflow-y:auto;display:grid;gap:10px;">
+        <div id="ai-chat-box" class="ai-chat-fixed">
           ${state.aiChatHistory.length
             ? state.aiChatHistory.map((m, idx) => `
-              <div style="padding:10px 12px;border-radius:10px;background:${m.role === 'user' ? 'rgba(118,128,249,.16)' : 'rgba(16,185,129,.09)'};border:1px solid ${m.role === 'user' ? 'rgba(118,128,249,.28)' : 'rgba(16,185,129,.22)'};font-size:13px;">
-                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+              <div class="ai-msg-bubble ${m.role === 'user' ? 'is-user' : 'is-ai'}">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;gap:8px;">
                   <strong>${m.role === 'user' ? '我' : 'AIOps Agent'}</strong>
                   ${m.model ? `<span class="badge small">${esc(m.model)}</span>` : ''}
                 </div>
-                ${(m.toolTraces && m.toolTraces.length) ? `<div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:6px;">${m.toolTraces.map((t) => `<span class="badge small" style="opacity:.9;">${t.ok ? '✓' : '✕'} ${esc(t.summary || t.tool)}</span>`).join('')}</div>` : ''}
-                <div style="white-space:pre-wrap;line-height:1.6;">${esc(m.content)}</div>
+                ${(m.toolTraces && m.toolTraces.length) ? `<div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:8px;">${m.toolTraces.map((t) => `<span class="badge small" style="opacity:.92;">${t.ok ? '✓' : '✕'} ${esc(t.summary || t.tool)}</span>`).join('')}</div>` : ''}
+                <div class="md-render prose">${window.auraRenderMd ? window.auraRenderMd(m.content) : esc(m.content)}</div>
                 ${(m.actionCards && m.actionCards.length) ? `
                   <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;">
                     ${m.actionCards.map((c, cIdx) => `
@@ -1791,7 +1793,7 @@
         ${reports.map((r) => `
           <details style="border-bottom:1px solid rgba(148,163,184,.15);padding:6px 0;">
             <summary style="cursor:pointer;font-size:13px;"><strong>${esc(r.title)}</strong> <span class="badge small">${esc(r.mode)}</span> <span class="muted small">${esc(String(r.created_at).slice(0, 16).replace('T', ' '))}</span></summary>
-            <pre style="white-space:pre-wrap;font-size:12px;margin:8px 0 0;">${esc(r.content)}</pre>
+            <div class="md-render prose fixed-scroll-md" style="margin-top:8px;">${window.auraRenderMd ? window.auraRenderMd(r.content) : esc(r.content)}</div>
           </details>`).join('') || '<p class="muted small">暂无历史巡检报告，点击上方「生成并保存巡检日报」立即创建。</p>'}
       </div>
       <div class="card" style="padding:14px;margin-top:14px;">
@@ -1820,9 +1822,9 @@
         state.aiChatHistory.push({ role: 'assistant', content: `执行失败：${err.message}` });
       }
       switchTab('ai');
-      const box = document.getElementById('ai-chat-box');
-      if (box) box.scrollTop = box.scrollHeight;
+      if (window.auraScrollBottom) window.auraScrollBottom(document.getElementById('ai-chat-box'));
     };
+    if (window.auraScrollBottom) window.auraScrollBottom(document.getElementById('ai-chat-box'));
 
     document.getElementById('ai-policy-save').onclick = async () => {
       const autonomyMode = document.getElementById('ai-policy-mode').value;
