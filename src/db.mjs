@@ -79,6 +79,7 @@ export const DEFAULT_SETTINGS = [
   { key: 'ai.autonomyMode', value: 'semi', group: 'ai', label: 'AI 自治策略（suggest=仅建议 / semi=半自动确认卡 / auto_low=低风险全自动）', type: 'select', options: ['suggest', 'semi', 'auto_low'] },
   { key: 'ai.autoTriage', value: 'true', group: 'ai', label: '告警触发时自动执行 AI 根因诊断', type: 'select', options: ['true', 'false'] },
   { key: 'ai.autoHeal', value: 'false', group: 'ai', label: '启用低风险自愈剧本（高水位自动清理过期日志/快照）', type: 'select', options: ['true', 'false'] },
+  { key: 'ai.dailyTokenLimit', value: '100000', group: 'ai', label: '每日最大 Token 使用上限（0 为不限制，超限自动降级离线引擎）', type: 'number' },
   // 安全与告警 Webhook
   { key: 'security.loginMaxFails', value: '5', group: 'security', label: '登录失败锁定阈值', type: 'number' },
   { key: 'webhook.enabled', value: 'false', group: 'webhook', label: '启用 Webhook 告警通知', type: 'select', options: ['true', 'false'] },
@@ -295,6 +296,20 @@ export function initDB() {
       summary_json TEXT DEFAULT '{}',
       created_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS ai_token_usage (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      date_key TEXT NOT NULL,
+      provider TEXT NOT NULL DEFAULT '',
+      model TEXT NOT NULL DEFAULT '',
+      feature TEXT NOT NULL DEFAULT 'chat',
+      prompt_tokens INTEGER NOT NULL DEFAULT 0,
+      completion_tokens INTEGER NOT NULL DEFAULT 0,
+      total_tokens INTEGER NOT NULL DEFAULT 0,
+      latency_ms INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_ai_token_date ON ai_token_usage(date_key, id);
 
     CREATE TABLE IF NOT EXISTS alert_rules (
       id INTEGER PRIMARY KEY AUTOINCREMENT,

@@ -1691,14 +1691,19 @@
   }
 
   async function renderAI(el) {
-    const [info, toolsInfo, { reports }, qaTop, actionLogRes] = await Promise.all([
+    const [info, toolsInfo, { reports }, qaTop, actionLogRes, usage] = await Promise.all([
       api('/api/admin/ai/presets'),
       api('/api/admin/ai/tools'),
       api('/api/admin/ai/reports'),
       api('/api/admin/ai/qa-top'),
       api('/api/admin/ai/actions-log'),
+      api('/api/admin/ai/usage'),
     ]);
     const aiLogs = actionLogRes.logs || [];
+    const tokLimit = Number(usage.limit || 0);
+    const tokUsed = Number(usage.used || 0);
+    const tokPct = tokLimit > 0 ? Math.min(100, Number(usage.pct || 0)) : 0;
+    const tokBarColor = usage.exceeded ? '#ef4444' : tokPct >= 80 ? '#f59e0b' : 'linear-gradient(90deg,#816cf8,#48b5f9,#10d6f2)';
     const quickPrompts = [
       '全面巡检一下当前网站状态',
       '看看今天有没有报错、慢请求和异常 IP',
@@ -1733,7 +1738,30 @@
           <label style="display:flex;align-items:center;gap:5px;cursor:pointer;">
             <input type="checkbox" id="ai-policy-heal" ${toolsInfo.autoHeal ? 'checked' : ''} /> 低风险自愈剧本
           </label>
+          <label style="display:flex;align-items:center;gap:5px;">
+            <span>每日 Token 上限：</span>
+            <input id="ai-policy-limit" type="number" min="0" step="1000" value="${tokLimit}" style="width:110px;padding:4px 8px;" title="0 表示不限制" />
+          </label>
           <button class="btn small btn-primary" type="button" id="ai-policy-save">保存策略</button>
+        </div>
+        <div style="padding:10px 12px;border-radius:10px;background:rgba(15,23,42,.03);border:1px solid var(--border);margin-bottom:12px;font-size:12.5px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:6px;">
+            <strong>📊 今日 Token 用量（${esc(usage.date || '')}）：<span class="mono">${tokUsed.toLocaleString()}</span> / ${tokLimit > 0 ? tokLimit.toLocaleString() : '不限'} ${usage.exceeded ? '<span class="badge small" style="background:rgba(239,68,68,.18);color:#ef4444;">已达上限·已降级离线</span>' : ''}</strong>
+            <span class="muted small">调用 ${usage.calls || 0} 次 · Prompt ${Number(usage.promptTokens || 0).toLocaleString()} · Completion ${Number(usage.completionTokens || 0).toLocaleString()}</span>
+          </div>
+          <div style="height:8px;border-radius:999px;background:rgba(148,163,184,.2);overflow:hidden;">
+            <div style="height:100%;width:${tokLimit > 0 ? tokPct : 12}%;background:${tokBarColor};border-radius:999px;transition:width .25s;"></div>
+          </div>
+          ${(usage.daily && usage.daily.length) ? `
+            <details style="margin-top:8px;">
+              <summary class="muted small" style="cursor:pointer;">查看近 7 天趋势与最近 ${(usage.recent || []).length} 条调用明细</summary>
+              <div style="margin-top:6px;display:flex;gap:8px;flex-wrap:wrap;">
+                ${usage.daily.map((d) => `<span class="badge small mono">${esc(d.date.slice(5))}: ${Number(d.totalTokens || 0).toLocaleString()} (${d.calls}次)</span>`).join('')}
+              </div>
+              <div style="max-height:160px;overflow-y:auto;margin-top:6px;font-size:12px;">
+                ${(usage.recent || []).map((x) => `<div style="display:flex;justify-content:space-between;padding:3px 0;border-bottom:1px solid rgba(148,163,184,.12);"><span><code>${esc(x.model || x.provider)}</code> · ${esc(x.feature)}</span><span class="mono">${Number(x.total_tokens || 0).toLocaleString()} tok · ${x.latency_ms || 0}ms</span></div>`).join('')}
+              </div>
+            </details>` : ''}
         </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;">
           ${quickPrompts.map((p) => `<button type="button" class="btn small ai-quick-btn" data-prompt="${esc(p)}">${esc(p)}</button>`).join('')}
@@ -1830,11 +1858,13 @@
       const autonomyMode = document.getElementById('ai-policy-mode').value;
       const autoTriage = document.getElementById('ai-policy-triage').checked;
       const autoHeal = document.getElementById('ai-policy-heal').checked;
+      const dailyTokenLimit = Math.max(0, Number(document.getElementById('ai-policy-limit').value) || 0);
       await api('/api/admin/ai/policy', {
         method: 'PATCH',
-        body: JSON.stringify({ autonomyMode, autoTriage, autoHeal }),
+        body: JSON.stringify({ autonomyMode, autoTriage, autoHeal, dailyTokenLimit }),
       });
-      toast('AI 自治策略已更新 ✓', 'ok');
+      toast(`AI 自治策略与每日上限（${dailyTokenLimit || '不限'}）已保存 ✓`, 'ok');
+      switchTab('ai');
     };
     el.querySelectorAll('.ai-quick-btn').forEach((b) => {
       b.onclick = () => sendChat(b.dataset.prompt);

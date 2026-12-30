@@ -9,7 +9,7 @@ import {
 import { getSystemStatus } from './monitor.mjs';
 import { runSecurityAudit, scanSeoIssues, scanMediaAndLinks } from './audit.mjs';
 import { sendWebhook } from './webhook.mjs';
-import { AI_PRESETS, hasLiveLLM } from './ai.mjs';
+import { AI_PRESETS, checkAiTokenQuota, estimateTokens, hasLiveLLM, recordAiTokenUsage } from './ai.mjs';
 
 const containerBase = () => `http://${(process.env.MONITOR_HOST || 'host.docker.internal').trim()}:8081`;
 const containerToken = () => (process.env.CONTAINER_ADMIN_TOKEN || 'aura-container-admin-local').trim();
@@ -735,6 +735,12 @@ export async function runAIOpsAgent(message, history = []) {
   if (!hasLiveLLM()) {
     return runEnhancedOfflineAgent(userMsg);
   }
+  const quota = checkAiTokenQuota();
+  if (quota.exceeded) {
+    const fallback = await runEnhancedOfflineAgent(userMsg);
+    fallback.reply = `> ⚠️ 今日 AI Token 用量已达上限（**${quota.used} / ${quota.limit}**），已自动切换为离线规则引擎 \`aura-rule-engine-v2\`：\n\n${fallback.reply}`;
+    return fallback;
+  }
 
   const cfg = getAIConfigRaw();
   const headers = { 'Content-Type': 'application/json' };
@@ -768,6 +774,7 @@ export async function runAIOpsAgent(message, history = []) {
 
   try {
     for (let step = 0; step < 3; step += 1) {
+      const stepStart = Date.now();
       const ctl = new AbortController();
       const timer = setTimeout(() => ctl.abort(), 35000);
       let data;
@@ -795,6 +802,18 @@ export async function runAIOpsAgent(message, history = []) {
 
       const choice = data?.choices?.[0]?.message;
       if (!choice) throw new Error('模型返回空响应');
+      const u = data?.usage || {};
+      const pTok = Number(u.prompt_tokens) || estimateTokens(JSON.stringify(messages).slice(0, 8000));
+      const cTok = Number(u.completion_tokens) || estimateTokens(choice.content || JSON.stringify(choice.tool_calls || ''));
+      recordAiTokenUsage({
+        provider: cfg.provider,
+        model: cfg.model,
+        feature: 'agent_chat',
+        promptTokens: pTok,
+        completionTokens: cTok,
+        totalTokens: Number(u.total_tokens) || pTok + cTok,
+        latencyMs: Date.now() - stepStart,
+      });
 
       const toolCalls = choice.tool_calls || [];
       if (!toolCalls.length) {

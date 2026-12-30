@@ -65,3 +65,7 @@
     - 支持 OpenAI 兼容 **Function Calling**（多轮 `tool_calls`）及增强版内置离线规则引擎 **`aura-rule-engine-v2`**（无需 API Key 即可解析中文运维意图、实时采集真实数据、生成健康评分与可一键确认的 `Action Card`）。
     - 新增 `ai.autonomyMode`（`suggest` / `semi` / `auto_low`）、`ai.autoTriage`（告警自动 AI 根因诊断）、`ai.autoHeal`（低风险自愈剧本开关）及接口 `GET /api/admin/ai/tools`、`PATCH /api/admin/ai/policy`、`GET /api/admin/ai/actions-log`。
     - 升级前台极光玻璃感 UI（Hero 快捷入口胶囊、2×2 指标卡片、文章左侧极光悬浮条、顶栏磨砂增强与响应式优化）。
+12. **AI Token 用量统计与每日限额熔断**：
+    - 新增 `ai_token_usage` 表记录每次外部 LLM 调用的 `prompt_tokens`、`completion_tokens`、`total_tokens`、`provider`、`model`、`feature`、`latency_ms`（若厂商未返回 `usage` 自动按中英文权重估算）。
+    - 新增设置项 `ai.dailyTokenLimit`（默认 `100000`，`0` 表示不限制），在 `callLLM` 与 `runAIOpsAgent` 每次调用前校验当日额度，超限自动拦截并无缝降级为内置离线规则引擎。
+    - 新增接口 `GET /api/admin/ai/usage` 并在 `PATCH /api/admin/ai/policy` 中支持实时修改 `dailyTokenLimit`；后台 `AI 智能中心` 新增用量进度条、调用明细与近 7 天趋势。

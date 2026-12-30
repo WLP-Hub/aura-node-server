@@ -1,6 +1,6 @@
-import { getDB, getSettingsMap } from '../db.mjs';
+import { getDB, getSettingsMap, recordAuditLog } from '../db.mjs';
 import { getSystemStatus } from './monitor.mjs';
-import { localDateKey } from '../config.mjs';
+import { localDateKey, localISO } from '../config.mjs';
 
 /** 主流 OpenAI 兼容厂商预设（后台下拉切换免记忆） */
 export const AI_PRESETS = {
@@ -35,16 +35,114 @@ export function hasLiveLLM() {
   return Boolean(cfg.apiKey);
 }
 
-/** 调用 OpenAI 兼容 Chat Completions 接口 */
-export async function callLLM(userPrompt, systemExtra = '', history = []) {
+/** 估算文本 Token 数（当厂商响应未返回 usage 字段时兜底） */
+export function estimateTokens(text) {
+  const s = String(text || '');
+  if (!s) return 0;
+  // 中文字符约 1.2 token，英文/符号约 0.25 token
+  const cjk = (s.match(/[\u4e00-\u9fff]/g) || []).length;
+  const rest = s.length - cjk;
+  return Math.max(1, Math.round(cjk * 1.2 + rest * 0.28));
+}
+
+/** 记录一次外部 LLM Token 消耗 */
+export function recordAiTokenUsage({ provider = '', model = '', feature = 'chat', promptTokens = 0, completionTokens = 0, totalTokens = 0, latencyMs = 0 }) {
+  try {
+    const db = getDB();
+    const p = Math.max(0, Math.round(Number(promptTokens) || 0));
+    const c = Math.max(0, Math.round(Number(completionTokens) || 0));
+    const t = Math.max(p + c, Math.round(Number(totalTokens) || 0));
+    db.prepare(`
+      INSERT INTO ai_token_usage (date_key, provider, model, feature, prompt_tokens, completion_tokens, total_tokens, latency_ms, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(localDateKey(), String(provider), String(model), String(feature), p, c, t, Math.round(Number(latencyMs) || 0), localISO());
+  } catch {}
+}
+
+/** 检查今日 Token 额度是否超限（dailyTokenLimit = 0 表示不限制） */
+export function checkAiTokenQuota() {
+  const s = getSettingsMap();
+  const limit = Math.max(0, Math.round(Number(s['ai.dailyTokenLimit'] ?? 100000) || 0));
+  const db = getDB();
+  const today = localDateKey();
+  const row = db.prepare(`
+    SELECT
+      COALESCE(SUM(prompt_tokens), 0) AS promptTokens,
+      COALESCE(SUM(completion_tokens), 0) AS completionTokens,
+      COALESCE(SUM(total_tokens), 0) AS usedTokens,
+      COUNT(*) AS calls
+    FROM ai_token_usage
+    WHERE date_key = ?
+  `).get(today);
+  const used = Number(row?.usedTokens || 0);
+  const exceeded = limit > 0 && used >= limit;
+  const remaining = limit > 0 ? Math.max(0, limit - used) : null;
+  const pct = limit > 0 ? Math.min(100, Math.round((used / limit) * 1000) / 10) : 0;
+  return {
+    date: today,
+    limit,
+    used,
+    remaining,
+    pct,
+    exceeded,
+    calls: Number(row?.calls || 0),
+    promptTokens: Number(row?.promptTokens || 0),
+    completionTokens: Number(row?.completionTokens || 0),
+  };
+}
+
+/** 汇总 AI Token 统计（今日 + 近 7 天趋势 + 最近 15 条明细） */
+export function getAiTokenStats() {
+  const quota = checkAiTokenQuota();
+  const db = getDB();
+  const daily = db.prepare(`
+    SELECT
+      date_key AS date,
+      COALESCE(SUM(prompt_tokens), 0) AS promptTokens,
+      COALESCE(SUM(completion_tokens), 0) AS completionTokens,
+      COALESCE(SUM(total_tokens), 0) AS totalTokens,
+      COUNT(*) AS calls
+    FROM ai_token_usage
+    GROUP BY date_key
+    ORDER BY date_key DESC
+    LIMIT 7
+  `).all();
+  const recent = db.prepare(`
+    SELECT id, date_key, provider, model, feature, prompt_tokens, completion_tokens, total_tokens, latency_ms, created_at
+    FROM ai_token_usage
+    ORDER BY id DESC
+    LIMIT 15
+  `).all();
+  return { ...quota, daily: daily.reverse(), recent };
+}
+
+/** 调用 OpenAI 兼容 Chat Completions 接口（内置每日 Token 限额熔断与统计） */
+export async function callLLM(userPrompt, systemExtra = '', history = [], feature = 'llm') {
   const cfg = getAIConfig();
   if (!hasLiveLLM()) {
     throw new Error('未配置外部 AI 接口（可在后台「系统设置 → AI 配置」填写预设与 API Key）');
+  }
+  const quota = checkAiTokenQuota();
+  if (quota.exceeded) {
+    recordAuditLog({
+      operator: 'ai-quota',
+      module: 'ai_ops',
+      action: 'token_limit_reached',
+      status: 'warn',
+      detail: { used: quota.used, limit: quota.limit, feature },
+    });
+    throw new Error(`今日 AI Token 用量已达上限（${quota.used} / ${quota.limit}），已暂停调用外部模型并自动降级为离线规则引擎`);
   }
 
   const headers = { 'Content-Type': 'application/json' };
   if (cfg.apiKey) headers.Authorization = `Bearer ${cfg.apiKey}`;
 
+  const messages = [
+    { role: 'system', content: `${cfg.systemPrompt}\n${systemExtra}`.trim() },
+    ...history.slice(-8),
+    { role: 'user', content: userPrompt },
+  ];
+  const startedAt = Date.now();
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), 30000);
   try {
@@ -55,11 +153,7 @@ export async function callLLM(userPrompt, systemExtra = '', history = []) {
       body: JSON.stringify({
         model: cfg.model,
         temperature: 0.35,
-        messages: [
-          { role: 'system', content: `${cfg.systemPrompt}\n${systemExtra}`.trim() },
-          ...history.slice(-8),
-          { role: 'user', content: userPrompt },
-        ],
+        messages,
       }),
     });
     if (!res.ok) {
@@ -69,7 +163,28 @@ export async function callLLM(userPrompt, systemExtra = '', history = []) {
     const data = await res.json();
     const content = data?.choices?.[0]?.message?.content;
     if (!content) throw new Error('模型返回空响应');
-    return { mode: 'llm', model: cfg.model, provider: cfg.provider, content };
+    const latencyMs = Date.now() - startedAt;
+    const usage = data?.usage || {};
+    const promptTokens = Number(usage.prompt_tokens) || estimateTokens(messages.map((m) => m.content).join('\n'));
+    const completionTokens = Number(usage.completion_tokens) || estimateTokens(content);
+    const totalTokens = Number(usage.total_tokens) || promptTokens + completionTokens;
+    recordAiTokenUsage({
+      provider: cfg.provider,
+      model: cfg.model,
+      feature,
+      promptTokens,
+      completionTokens,
+      totalTokens,
+      latencyMs,
+    });
+    return {
+      mode: 'llm',
+      model: cfg.model,
+      provider: cfg.provider,
+      content,
+      latencyMs,
+      usage: { promptTokens, completionTokens, totalTokens },
+    };
   } finally {
     clearTimeout(timer);
   }

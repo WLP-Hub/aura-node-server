@@ -40,7 +40,7 @@ import {
 } from './security.mjs';
 import { extractSummary, parseFrontmatter, renderMarkdown } from './markdown.mjs';
 import { getSystemStatus, markRequest } from './services/monitor.mjs';
-import { AI_PRESETS, callLLM, collectOpsContext, hasLiveLLM, runKnowledgeQA, runOpsDiagnosis } from './services/ai.mjs';
+import { AI_PRESETS, callLLM, collectOpsContext, getAiTokenStats, hasLiveLLM, runKnowledgeQA, runOpsDiagnosis } from './services/ai.mjs';
 import { AI_TOOL_DEFS, executeAiTool, getAutonomyMode, runAIOpsAgent } from './services/aiAgent.mjs';
 import { sendWebhook } from './services/webhook.mjs';
 import { getDashboardStats } from './services/stats.mjs';
@@ -2513,12 +2513,20 @@ async function handleRequest(req, res) {
         });
         return finishLog();
       }
+      if (method === 'GET' && pathname === '/api/admin/ai/usage') {
+        bytesSent = sendJson(res, 200, { ok: true, ...getAiTokenStats() });
+        return finishLog();
+      }
       if (method === 'PATCH' && pathname === '/api/admin/ai/policy') {
         const body = await readJsonBody(req);
         const patch = {};
         if (['suggest', 'semi', 'auto_low'].includes(body.autonomyMode)) patch['ai.autonomyMode'] = body.autonomyMode;
         if (typeof body.autoTriage === 'boolean') patch['ai.autoTriage'] = body.autoTriage ? 'true' : 'false';
         if (typeof body.autoHeal === 'boolean') patch['ai.autoHeal'] = body.autoHeal ? 'true' : 'false';
+        if (body.dailyTokenLimit !== undefined) {
+          const lim = Math.max(0, Math.round(Number(body.dailyTokenLimit) || 0));
+          patch['ai.dailyTokenLimit'] = String(lim);
+        }
         if (Object.keys(patch).length) updateSettings(patch);
         recordAuditLog({ operator: user.username, module: 'ai_ops', action: 'update_policy', detail: patch, ip });
         bytesSent = sendJson(res, 200, { ok: true, ...patch });
