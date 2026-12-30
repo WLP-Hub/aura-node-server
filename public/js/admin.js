@@ -1066,20 +1066,20 @@
       <div class="card" style="padding:14px;margin-bottom:14px;">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
           <h3 style="margin:0;">访问日志（最近 80 条）</h3>
-          <div style="display:flex;gap:6px;">
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <label class="small muted" style="display:inline-flex;align-items:center;gap:4px;"><input type="checkbox" id="chk-hide-health" checked /> 隐藏健康检查 (/api/health)</label>
             <a class="btn small" href="/api/admin/logs/export?type=access&format=csv">导出 CSV</a>
             <a class="btn small" href="/api/admin/logs/export?type=access&format=json">导出 JSON</a>
           </div>
         </div>
-        <div style="overflow-x:auto;max-height:400px;">
+        <div style="overflow-x:auto;max-height:420px;">
           <table style="width:100%;border-collapse:collapse;font-size:12px;">
             <thead><tr style="text-align:left;border-bottom:1px solid rgba(148,163,184,.25);"><th>时间</th><th>Request ID</th><th>IP</th><th>客户端</th><th>方法</th><th>路径</th><th>状态</th><th>体积</th><th>耗时</th><th>操作</th></tr></thead>
-            <tbody>
-              ${access.map((l, idx) => `<tr style="border-bottom:1px solid rgba(148,163,184,.1);"><td style="padding:4px;white-space:nowrap;">${esc(String(l.time).slice(5, 19).replace('T', ' '))}</td><td class="mono muted">${esc(String(l.request_id || '-').slice(0, 14))}</td><td>${esc(l.ip)}</td><td style="white-space:nowrap;">${esc(l.os || '-')} · ${esc(l.browser || '-')}</td><td>${esc(l.method)}</td><td style="max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(l.url)}</td><td style="color:${l.status >= 400 ? '#ef4444' : '#10b981'};font-weight:600;">${l.status}</td><td>${fmtBytes(l.bytes || 0)}</td><td>${l.latency_ms}ms</td><td><button type="button" class="btn small" data-log-detail="${idx}">详情</button></td></tr>`).join('')}
+            <tbody id="access-log-tbody">
+              ${access.map((l, idx) => `<tr data-is-health="${l.path === '/api/health' || l.url === '/api/health' ? '1' : '0'}" style="border-bottom:1px solid rgba(148,163,184,.1);"><td style="padding:5px 4px;white-space:nowrap;">${esc(String(l.time).slice(5, 19).replace('T', ' '))}</td><td class="mono muted">${esc(String(l.request_id || '-').slice(0, 14))}</td><td>${esc(l.ip)}</td><td style="white-space:nowrap;">${esc(l.os || '-')} · ${esc(l.browser || '-')}</td><td>${esc(l.method)}</td><td style="max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(l.url)}</td><td style="color:${l.status >= 400 ? '#ef4444' : '#10b981'};font-weight:600;">${l.status}</td><td>${fmtBytes(l.bytes || 0)}</td><td>${l.latency_ms}ms</td><td><button type="button" class="btn small" data-log-detail="${idx}">详情</button></td></tr>`).join('')}
             </tbody>
           </table>
         </div>
-        <pre id="access-log-detail" class="ai-output mono small" style="display:none;margin-top:10px;white-space:pre-wrap;"></pre>
       </div>
       <div class="card" style="padding:14px;">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
@@ -1124,11 +1124,43 @@
       await api('/api/admin/ip-rules', { method: 'POST', body: JSON.stringify(Object.fromEntries(fd.entries())) });
       switchTab('logs');
     };
+    const hideHealth = document.getElementById('chk-hide-health');
+    const applyHealthFilter = () => {
+      const hide = hideHealth?.checked;
+      document.querySelectorAll('#access-log-tbody tr[data-is-health="1"]').forEach((tr) => {
+        tr.style.display = hide ? 'none' : '';
+      });
+    };
+    if (hideHealth) {
+      hideHealth.addEventListener('change', applyHealthFilter);
+      applyHealthFilter();
+    }
     el.querySelectorAll('[data-log-detail]').forEach((b) => (b.onclick = () => {
-      const box = document.getElementById('access-log-detail');
       const item = access[Number(b.dataset.logDetail)];
-      box.style.display = 'block';
-      box.textContent = JSON.stringify(item, null, 2);
+      const jsonText = JSON.stringify(item, null, 2);
+      const old = document.getElementById('log-detail-modal');
+      if (old) old.remove();
+      const modal = document.createElement('div');
+      modal.id = 'log-detail-modal';
+      modal.className = 'search-modal';
+      modal.innerHTML = `
+        <div class="search-dialog card" style="max-width:680px;text-align:left;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px;">
+            <strong class="small">📋 访问日志详情 · <span class="mono">${esc(item.request_id || '-')}</span></strong>
+            <div style="display:flex;gap:6px;">
+              <button type="button" class="btn small" id="ld-copy">复制 JSON</button>
+              <button type="button" class="btn small btn-primary" id="ld-close">关闭</button>
+            </div>
+          </div>
+          <div class="code-viewer">
+            <pre style="max-height:55vh;white-space:pre-wrap;">${esc(jsonText)}</pre>
+          </div>
+        </div>`;
+      document.body.appendChild(modal);
+      const close = () => modal.remove();
+      modal.addEventListener('click', (e) => { if (e.target === modal) close(); });
+      document.getElementById('ld-close').onclick = close;
+      document.getElementById('ld-copy').onclick = () => window.auraCopy(jsonText, '已复制日志 JSON ✓');
     }));
     el.querySelectorAll('[data-unblock]').forEach((b) => (b.onclick = async () => { await api(`/api/admin/ip-rules/${b.dataset.unblock}`, { method: 'DELETE' }); switchTab('logs'); }));
   }
