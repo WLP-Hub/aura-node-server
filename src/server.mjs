@@ -44,6 +44,7 @@ import { AI_PRESETS, callLLM, collectOpsContext, getAiTokenStats, hasLiveLLM, ru
 import { AI_TOOL_DEFS, executeAiTool, getAutonomyMode, runAIOpsAgent } from './services/aiAgent.mjs';
 import { IGNORE_IMPORT_DIRS, fallbackClassifyPost, resolveFolderRule } from './services/importRules.mjs';
 import { COMPOSE_TEMPLATES, buildKnowledgeGraph, checkSpamContent, checkSslCert, generatePostQuiz, getWeeklyTrendReport } from './services/v29.mjs';
+import { buildSearchSnippet, computeLineDiff } from './services/v30.mjs';
 import { sendWebhook } from './services/webhook.mjs';
 import { getDashboardStats } from './services/stats.mjs';
 import { generateAndSaveReport, startScheduler, stopScheduler } from './services/scheduler.mjs';
@@ -831,6 +832,11 @@ async function handleRequest(req, res) {
       const nickname = String(body.nickname || '').trim().slice(0, 40);
       const website = String(body.website || '').trim().slice(0, 120);
       const content = String(body.content || '').trim().slice(0, 1000);
+      const spam = checkSpamContent(`${nickname} ${content}`, body.hp || body.honeypot || '');
+      if (spam.blocked) {
+        bytesSent = sendJson(res, 400, { error: `提交被拦截：${spam.reason}` });
+        return finishLog();
+      }
       if (!nickname || !content) {
         bytesSent = sendJson(res, 400, { error: '昵称和留言内容不能为空' });
         return finishLog();
@@ -848,16 +854,115 @@ async function handleRequest(req, res) {
         bytesSent = sendJson(res, 200, { results: [] });
         return finishLog();
       }
-      const results = db
+      const rawRows = db
         .prepare(
-          `SELECT slug, title, summary, views, COALESCE(publish_at, created_at) AS pub_date
+          `SELECT slug, title, summary, content_md, views, COALESCE(publish_at, created_at) AS pub_date
            FROM posts p
-           WHERE ${publishedWhereSql('p')} AND (p.title LIKE ? OR p.summary LIKE ? OR p.content_md LIKE ?)
+           WHERE ${publishedWhereSql('p')} AND (p.deleted_at IS NULL OR p.deleted_at = '')
+             AND (p.title LIKE ? OR p.summary LIKE ? OR p.content_md LIKE ?)
            ORDER BY p.is_pinned DESC, pub_date DESC
-           LIMIT 12`
+           LIMIT 15`
         )
         .all(nowIso, `%${q}%`, `%${q}%`, `%${q}%`);
+      const results = rawRows.map((r) => ({
+        slug: r.slug,
+        title: r.title,
+        summary: r.summary,
+        snippet: buildSearchSnippet(`${r.summary || ''} ${r.content_md || ''}`, q, 50),
+        views: r.views,
+        pub_date: r.pub_date,
+      }));
       bytesSent = sendJson(res, 200, { results });
+      return finishLog();
+    }
+
+    // Obsidian 双向同步 API（使用 X-API-Key 鉴权，零插件门槛）
+    if (pathname.startsWith('/api/sync/obsidian/')) {
+      const apiKeyRaw = String(req.headers['x-api-key'] || '').trim();
+      const keyRow = apiKeyRaw ? db.prepare('SELECT * FROM api_keys WHERE key_hash = ?').get(hashToken(apiKeyRaw)) : null;
+      if (!keyRow || (keyRow.expires_at && keyRow.expires_at < new Date().toISOString())) {
+        bytesSent = sendJson(res, 401, { error: '无效或已过期的 X-API-Key（请在后台 V2.9 扩展工作台生成）' });
+        return finishLog();
+      }
+      db.prepare('UPDATE api_keys SET last_used_at = ? WHERE id = ?').run(localISO(), keyRow.id);
+
+      if (method === 'GET' && pathname === '/api/sync/obsidian/pull') {
+        const rows = db.prepare(`
+          SELECT p.slug, p.title, p.summary, p.content_md, p.series_order, p.updated_at, c.name AS category_name, s.name AS series_name
+          FROM posts p
+          LEFT JOIN categories c ON c.id = p.category_id
+          LEFT JOIN series s ON s.id = p.series_id
+          WHERE (p.deleted_at IS NULL OR p.deleted_at = '')
+          ORDER BY p.updated_at DESC
+        `).all();
+        const files = rows.map((r) => ({
+          path: `${r.category_name || '未分类'}/${r.series_name ? `${r.series_name}/` : ''}${r.series_order ? `${String(r.series_order).padStart(2, '0')}-` : ''}${r.title}.md`,
+          slug: r.slug,
+          title: r.title,
+          updated_at: r.updated_at,
+          content_md: r.content_md,
+        }));
+        bytesSent = sendJson(res, 200, { ok: true, count: files.length, files });
+        return finishLog();
+      }
+
+      if (method === 'POST' && pathname === '/api/sync/obsidian/push') {
+        if (!['write', 'admin'].includes(keyRow.scope)) {
+          bytesSent = sendJson(res, 403, { error: '该 API Key 仅具有只读权限（read），请使用 write 或 admin Key' });
+          return finishLog();
+        }
+        const body = await readJsonBody(req);
+        const relPath = String(body.path || body.filename || '').trim();
+        const rawMd = String(body.content_md || body.markdown || '');
+        if (!relPath || !rawMd.trim()) {
+          bytesSent = sendJson(res, 400, { error: '缺少 path 或 content_md' });
+          return finishLog();
+        }
+        const { data: meta, body: content } = parseFrontmatter(rawMd);
+        const mapped = resolveFolderRule(relPath, meta, { stripRootFolder: false, autoCreateBoth: true });
+        let categoryId = null;
+        if (mapped.category) {
+          const c = db.prepare('SELECT id FROM categories WHERE name = ?').get(mapped.category);
+          categoryId = c ? c.id : Number(db.prepare('INSERT INTO categories (name, slug, description) VALUES (?, ?, ?)').run(mapped.category, slugify(mapped.category), '').lastInsertRowid);
+        }
+        let seriesId = null;
+        if (mapped.series) {
+          const s = db.prepare('SELECT id FROM series WHERE name = ?').get(mapped.series);
+          seriesId = s ? s.id : Number(db.prepare('INSERT INTO series (name, slug, description) VALUES (?, ?, ?)').run(mapped.series, slugify(mapped.series), '').lastInsertRowid);
+        }
+        const slug = slugify(meta.slug || mapped.title);
+        const summary = String(meta.description || meta.summary || extractSummary(content));
+        const now = localISO();
+        const existing = db.prepare('SELECT id FROM posts WHERE slug = ?').get(slug);
+        if (existing) {
+          db.prepare('UPDATE posts SET title = ?, summary = ?, content_md = ?, category_id = ?, series_id = ?, series_order = ?, updated_at = ?, deleted_at = \'\' WHERE id = ?')
+            .run(mapped.title, summary, content, categoryId, seriesId, mapped.seriesOrder, now, existing.id);
+          setPostTags(existing.id, mapped.tags);
+          bytesSent = sendJson(res, 200, { ok: true, action: 'updated', id: existing.id, slug });
+        } else {
+          const info = db.prepare('INSERT INTO posts (slug, title, summary, content_md, category_id, series_id, series_order, status, author_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+            .run(slug, mapped.title, summary, content, categoryId, seriesId, mapped.seriesOrder, body.publish === false ? 'draft' : 'published', 1, now, now);
+          const pid = Number(info.lastInsertRowid);
+          setPostTags(pid, mapped.tags);
+          bytesSent = sendJson(res, 201, { ok: true, action: 'created', id: pid, slug });
+        }
+        return finishLog();
+      }
+      bytesSent = sendJson(res, 404, { error: '未知同步接口' });
+      return finishLog();
+    }
+
+    // 私密专栏邀请码校验
+    const invVerify = pathname.match(/^\/api\/series\/([^/]+)\/verify-invite$/);
+    if (method === 'POST' && invVerify) {
+      const body = await readJsonBody(req);
+      const code = String(body.code || '').trim();
+      const row = db.prepare('SELECT * FROM invite_codes WHERE code = ?').get(code);
+      if (!row) { bytesSent = sendJson(res, 404, { error: '邀请码不存在' }); return finishLog(); }
+      if (row.used_count >= row.max_uses) { bytesSent = sendJson(res, 400, { error: '邀请码已达到最大使用次数' }); return finishLog(); }
+      if (row.expires_at && row.expires_at < new Date().toISOString()) { bytesSent = sendJson(res, 400, { error: '邀请码已过期' }); return finishLog(); }
+      db.prepare('UPDATE invite_codes SET used_count = used_count + 1 WHERE id = ?').run(row.id);
+      bytesSent = sendJson(res, 200, { ok: true, seriesSlug: row.series_slug });
       return finishLog();
     }
 
@@ -2022,6 +2127,128 @@ async function handleRequest(req, res) {
       if (method === 'POST' && pathname === '/api/admin/spam/check') {
         const body = await readJsonBody(req);
         bytesSent = sendJson(res, 200, checkSpamContent(body.text || '', body.honeypot || ''));
+        return finishLog();
+      }
+
+      // ====== v3.0.0 自动化运维、Diff 与邀请码管理 ======
+      // 1) 可视化 Cron 定时任务中心
+      if (pathname === '/api/admin/cron-jobs') {
+        if (method === 'GET') {
+          bytesSent = sendJson(res, 200, { jobs: db.prepare('SELECT * FROM cron_jobs ORDER BY id DESC').all() });
+          return finishLog();
+        }
+        if (method === 'POST') {
+          const body = await readJsonBody(req);
+          const name = String(body.name || '').trim();
+          const schedule = String(body.schedule || 'daily:03:00').trim();
+          const actionType = String(body.action_type || 'backup_db').trim();
+          if (!name) { bytesSent = sendJson(res, 400, { error: '任务名称不能为空' }); return finishLog(); }
+          const info = db.prepare('INSERT INTO cron_jobs (name, schedule, action_type, payload_json, enabled, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(
+            name, schedule, actionType, JSON.stringify(body.payload || {}), body.enabled === false ? 0 : 1, localISO()
+          );
+          recordAuditLog({ operator: user.username, module: 'cron', action: 'create', detail: { name, schedule, actionType }, ip });
+          bytesSent = sendJson(res, 201, { ok: true, id: Number(info.lastInsertRowid) });
+          return finishLog();
+        }
+      }
+      const cronRunMatch = pathname.match(/^\/api\/admin\/cron-jobs\/(\d+)\/run$/);
+      if (method === 'POST' && cronRunMatch) {
+        const job = db.prepare('SELECT * FROM cron_jobs WHERE id = ?').get(Number(cronRunMatch[1]));
+        if (!job) { bytesSent = sendJson(res, 404, { error: '任务不存在' }); return finishLog(); }
+        const t0 = Date.now();
+        try {
+          const args = JSON.parse(job.payload_json || '{}');
+          const r = await executeAiTool(job.action_type, args, { operator: `manual-cron:${user.username}`, ip });
+          const dur = Date.now() - t0;
+          db.prepare('UPDATE cron_jobs SET last_run_at = ?, last_status = ?, last_output = ?, last_duration_ms = ? WHERE id = ?')
+            .run(localISO(), 'ok', String(r.message || '执行成功').slice(0, 400), dur, job.id);
+          bytesSent = sendJson(res, 200, { ok: true, durationMs: dur, result: r });
+        } catch (err) {
+          const dur = Date.now() - t0;
+          db.prepare('UPDATE cron_jobs SET last_run_at = ?, last_status = ?, last_output = ?, last_duration_ms = ? WHERE id = ?')
+            .run(localISO(), 'error', String(err.message).slice(0, 300), dur, job.id);
+          bytesSent = sendJson(res, 400, { error: err.message });
+        }
+        return finishLog();
+      }
+      const cronDelMatch = pathname.match(/^\/api\/admin\/cron-jobs\/(\d+)$/);
+      if (method === 'DELETE' && cronDelMatch) {
+        db.prepare('DELETE FROM cron_jobs WHERE id = ?').run(Number(cronDelMatch[1]));
+        bytesSent = sendJson(res, 200, { ok: true });
+        return finishLog();
+      }
+
+      // 2) 告警维护窗口静默
+      if (pathname === '/api/admin/alert-silences') {
+        if (method === 'GET') {
+          bytesSent = sendJson(res, 200, { silences: db.prepare('SELECT * FROM alert_silences ORDER BY id DESC').all() });
+          return finishLog();
+        }
+        if (method === 'POST') {
+          const body = await readJsonBody(req);
+          const name = String(body.name || '维护窗口').trim();
+          const minutes = Math.max(5, Number(body.minutes) || 60);
+          const startsAt = new Date().toISOString();
+          const endsAt = new Date(Date.now() + minutes * 60000).toISOString();
+          db.prepare('INSERT INTO alert_silences (name, starts_at, ends_at, reason, enabled, created_at) VALUES (?, ?, ?, ?, 1, ?)').run(
+            name, startsAt, endsAt, String(body.reason || ''), localISO()
+          );
+          recordAuditLog({ operator: user.username, module: 'alert', action: 'silence_create', detail: { name, minutes }, ip });
+          bytesSent = sendJson(res, 201, { ok: true, startsAt, endsAt });
+          return finishLog();
+        }
+      }
+      const silDelMatch = pathname.match(/^\/api\/admin\/alert-silences\/(\d+)$/);
+      if (method === 'DELETE' && silDelMatch) {
+        db.prepare('DELETE FROM alert_silences WHERE id = ?').run(Number(silDelMatch[1]));
+        bytesSent = sendJson(res, 200, { ok: true });
+        return finishLog();
+      }
+
+      // 3) WebSSH 录像列表
+      if (method === 'GET' && pathname === '/api/admin/bastion/recordings') {
+        const rows = db.prepare('SELECT * FROM bastion_recordings ORDER BY id DESC LIMIT 50').all();
+        bytesSent = sendJson(res, 200, { recordings: rows });
+        return finishLog();
+      }
+
+      // 4) 文章历史版本 Diff 对比
+      const diffMatch = pathname.match(/^\/api\/admin\/posts\/(\d+)\/revisions\/(\d+)\/diff$/);
+      if (method === 'GET' && diffMatch) {
+        const post = db.prepare('SELECT title, content_md FROM posts WHERE id = ?').get(Number(diffMatch[1]));
+        const rev = db.prepare('SELECT title, content_md, created_at FROM post_revisions WHERE id = ? AND post_id = ?').get(Number(diffMatch[2]), Number(diffMatch[1]));
+        if (!post || !rev) { bytesSent = sendJson(res, 404, { error: '文章或历史版本不存在' }); return finishLog(); }
+        bytesSent = sendJson(res, 200, {
+          ok: true,
+          revTitle: rev.title,
+          curTitle: post.title,
+          revAt: rev.created_at,
+          diff: computeLineDiff(rev.content_md, post.content_md),
+        });
+        return finishLog();
+      }
+
+      // 5) 私密专栏邀请码管理
+      if (pathname === '/api/admin/invite-codes') {
+        if (method === 'GET') {
+          bytesSent = sendJson(res, 200, { codes: db.prepare('SELECT * FROM invite_codes ORDER BY id DESC').all() });
+          return finishLog();
+        }
+        if (method === 'POST') {
+          const body = await readJsonBody(req);
+          const code = String(body.code || `AURA-${crypto.randomBytes(4).toString('hex').toUpperCase()}`);
+          const maxUses = Math.max(1, Number(body.max_uses) || 10);
+          db.prepare('INSERT INTO invite_codes (code, series_slug, max_uses, used_count, created_at) VALUES (?, ?, ?, 0, ?)').run(
+            code, String(body.series_slug || ''), maxUses, localISO()
+          );
+          bytesSent = sendJson(res, 201, { ok: true, code });
+          return finishLog();
+        }
+      }
+      const invDelMatch = pathname.match(/^\/api\/admin\/invite-codes\/(\d+)$/);
+      if (method === 'DELETE' && invDelMatch) {
+        db.prepare('DELETE FROM invite_codes WHERE id = ?').run(Number(invDelMatch[1]));
+        bytesSent = sendJson(res, 200, { ok: true });
         return finishLog();
       }
 

@@ -384,6 +384,51 @@ export function initDB() {
       created_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS cron_jobs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      schedule TEXT NOT NULL DEFAULT 'daily:03:00',
+      action_type TEXT NOT NULL DEFAULT 'backup_db',
+      payload_json TEXT DEFAULT '{}',
+      enabled INTEGER NOT NULL DEFAULT 1,
+      last_run_at TEXT,
+      last_status TEXT DEFAULT '',
+      last_output TEXT DEFAULT '',
+      last_duration_ms INTEGER DEFAULT 0,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS alert_silences (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      starts_at TEXT NOT NULL,
+      ends_at TEXT NOT NULL,
+      reason TEXT DEFAULT '',
+      enabled INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS bastion_recordings (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      host_id INTEGER,
+      host_label TEXT DEFAULT '',
+      operator TEXT DEFAULT 'admin',
+      command TEXT DEFAULT '',
+      output TEXT DEFAULT '',
+      exit_code INTEGER DEFAULT 0,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS invite_codes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      code TEXT UNIQUE NOT NULL,
+      series_slug TEXT DEFAULT '',
+      max_uses INTEGER NOT NULL DEFAULT 10,
+      used_count INTEGER NOT NULL DEFAULT 0,
+      expires_at TEXT,
+      created_at TEXT NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS short_links (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       code TEXT UNIQUE NOT NULL,

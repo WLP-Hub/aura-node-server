@@ -8,6 +8,8 @@ import {
   recordAuditLog,
 } from '../db.mjs';
 import { checkAiTokenQuota, collectOpsContext, runOpsDiagnosis } from './ai.mjs';
+import { executeAiTool } from './aiAgent.mjs';
+import { isInSilenceWindow, shouldCronJobRun } from './v30.mjs';
 import { sendWebhook } from './webhook.mjs';
 
 let timer = null;
@@ -133,6 +135,12 @@ export async function evaluateAlertRules() {
       } catch {}
     }
 
+    const silence = isInSilenceWindow();
+    if (silence) {
+      recordAuditLog({ operator: 'ai-scheduler', module: 'alert', action: 'silenced', detail: { rule: rule.name, silence: silence.name } });
+      continue;
+    }
+
     await sendWebhook({
       title: `异常流量告警：${rule.name}`,
       content: `命中对象：\n${suspects.map((s) => `- IP ${s.ip}: ${s.cnt} 次（阈值 ${rule.threshold}）`).join('\n')}${rule.auto_block ? '\n已自动执行临时封禁。' : ''}${triageSnippet}`,
@@ -194,6 +202,31 @@ async function tick() {
       pruneOldBackups(keep);
       recordAuditLog({ operator: 'ai-scheduler', module: 'backup', action: 'auto_daily', detail: { fileName: bk.fileName, keep } });
     }
+
+    // 4. 可视化 Cron 定时任务中心执行
+    try {
+      const db = getDB();
+      const jobs = db.prepare('SELECT * FROM cron_jobs WHERE enabled = 1').all();
+      for (const job of jobs) {
+        if (!shouldCronJobRun(job, now)) continue;
+        const t0 = Date.now();
+        let status = 'ok';
+        let output = '';
+        try {
+          const args = JSON.parse(job.payload_json || '{}');
+          const r = await executeAiTool(job.action_type, args, { operator: `cron:${job.name}` });
+          output = String(r.message || JSON.stringify(r)).slice(0, 400);
+        } catch (err) {
+          status = 'error';
+          output = String(err.message || err).slice(0, 300);
+        }
+        const dur = Date.now() - t0;
+        db.prepare('UPDATE cron_jobs SET last_run_at = ?, last_status = ?, last_output = ?, last_duration_ms = ? WHERE id = ?').run(
+          localISO(now), status, output, dur, job.id
+        );
+        recordAuditLog({ operator: 'cron-scheduler', module: 'cron', action: job.action_type, status, detail: { name: job.name, dur, output } });
+      }
+    } catch {}
 
     // 4. 顺手清理过期日志（每天一次轻量调用）
     if (now.getMinutes() === 0) {

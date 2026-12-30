@@ -1390,11 +1390,39 @@
               ${revisions.map((r) => `
                 <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid rgba(148,163,184,.15);gap:10px;flex-wrap:wrap;">
                   <div class="small"><strong>${esc(r.title)}</strong> · <span class="muted">${esc(String(r.created_at).slice(0, 19).replace('T', ' '))} · ${esc(r.editor)} · ${r.content_md.length} 字</span></div>
-                  <button class="btn small" data-restore-rev="${r.id}">一键回滚</button>
+                  <span style="display:flex;gap:6px;">
+                    <button class="btn small" data-diff-rev="${r.id}">Diff 对比</button>
+                    <button class="btn small" data-restore-rev="${r.id}">一键回滚</button>
+                  </span>
                 </div>`).join('') || '<p class="muted small">暂无历史版本</p>'}
               </div>
             </div>`;
           document.getElementById('rev-close').onclick = () => { wrap.innerHTML = ''; };
+          wrap.querySelectorAll('[data-diff-rev]').forEach((dbtn) => {
+            dbtn.onclick = async () => {
+              const d = await api(`/api/admin/posts/${postId}/revisions/${dbtn.dataset.diffRev}/diff`);
+              const oldM = document.getElementById('aura-diff-modal');
+              if (oldM) oldM.remove();
+              const modal = document.createElement('div');
+              modal.id = 'aura-diff-modal';
+              modal.className = 'search-modal';
+              modal.innerHTML = `
+                <div class="search-dialog card" style="max-width:860px;width:94vw;text-align:left;">
+                  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+                    <strong class="small">版本 Diff 对比（<span style="color:#10b981;">+${d.diff.added}</span> / <span style="color:#ef4444;">-${d.diff.removed}</span>）</strong>
+                    <button type="button" class="btn small" id="diff-close">关闭</button>
+                  </div>
+                  <pre class="fixed-scroll-lg mono" style="font-size:12px;margin:0;line-height:1.5;">${d.diff.lines.map((l) => {
+                    const bg = l.type === 'add' ? 'rgba(16,185,129,.18)' : l.type === 'del' ? 'rgba(239,68,68,.18)' : 'transparent';
+                    const pfx = l.type === 'add' ? '+ ' : l.type === 'del' ? '- ' : '  ';
+                    return `<div style="background:${bg};padding:0 6px;">${pfx}${esc(l.text)}</div>`;
+                  }).join('')}</pre>
+                </div>`;
+              document.body.appendChild(modal);
+              modal.onclick = (e) => { if (e.target === modal) modal.remove(); };
+              document.getElementById('diff-close').onclick = () => modal.remove();
+            };
+          });
           wrap.querySelectorAll('[data-restore-rev]').forEach((rb) => {
             rb.onclick = async () => {
               if (!confirm('确认回滚到该历史版本？系统会自动保留一条新历史记录。')) return;
@@ -2346,8 +2374,10 @@
           <button class="btn small" id="btn-gen-report">生成并保存巡检日报</button>
           <button class="btn small" id="btn-ai-test">测试模型连通性</button>
           <button type="button" class="btn small btn-primary" id="btn-v29-hub">✨ V2.9 扩展工作台</button>
+          <button type="button" class="btn small btn-primary" id="btn-v30-hub">🚀 V3.0 自动化中心</button>
         </div>
         <div id="v29-hub-wrap" style="margin-top:12px;"></div>
+        <div id="v30-hub-wrap" style="margin-top:12px;"></div>
       </div>
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px;margin-bottom:14px;">
         <div class="card" style="padding:14px;">
@@ -2538,6 +2568,96 @@
       };
       wrap.querySelectorAll('[data-del-ak]').forEach((b) => { b.onclick = async () => { await api(`/api/admin/api-keys/${b.dataset.delAk}`, { method: 'DELETE' }); wrap.innerHTML = ''; v29Btn.click(); }; });
       wrap.querySelectorAll('[data-kick-sess]').forEach((b) => { b.onclick = async () => { await api(`/api/admin/sessions/${b.dataset.kickSess}`, { method: 'DELETE' }); toast('已踢下线', 'ok'); wrap.innerHTML = ''; v29Btn.click(); }; });
+    };
+    const v30Btn = document.getElementById('btn-v30-hub');
+    if (v30Btn) v30Btn.onclick = async () => {
+      const wrap = document.getElementById('v30-hub-wrap');
+      if (wrap.innerHTML.trim()) { wrap.innerHTML = ''; return; }
+      const [cron, sil, inv] = await Promise.all([
+        api('/api/admin/cron-jobs'),
+        api('/api/admin/alert-silences'),
+        api('/api/admin/invite-codes'),
+      ]);
+      wrap.innerHTML = `
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px;margin-top:8px;">
+          <div class="card" style="padding:12px;">
+            <h4 style="margin:0 0 8px;">⏱ 可视化 Cron 定时任务（${(cron.jobs || []).length}）</h4>
+            <form id="v30-cron-form" style="display:grid;gap:6px;margin-bottom:8px;">
+              <input name="name" placeholder="任务名称（如 每日备份）" required style="padding:4px 8px;font-size:12px;" />
+              <div style="display:flex;gap:6px;">
+                <input name="schedule" placeholder="daily:03:00 或 every:3600" value="daily:03:00" style="padding:4px 8px;font-size:12px;" />
+                <select name="action_type" style="width:auto;padding:4px 6px;">
+                  <option value="backup_db">备份数据库</option>
+                  <option value="prune_logs">清理过期日志</option>
+                  <option value="prune_images">清理悬空镜像</option>
+                  <option value="get_system_status">系统巡检</option>
+                  <option value="test_webhook">测试推送</option>
+                </select>
+                <button class="btn small btn-primary">添加</button>
+              </div>
+            </form>
+            <div class="small" style="max-height:140px;overflow-y:auto;">
+              ${(cron.jobs || []).map((j) => `<div style="display:flex;justify-content:space-between;align-items:center;padding:3px 0;gap:6px;border-bottom:1px solid rgba(148,163,184,.12);">
+                <span><strong>${esc(j.name)}</strong> <code>${esc(j.schedule)}</code></span>
+                <span style="display:flex;gap:4px;">
+                  <button class="btn small" data-cron-run="${j.id}" style="min-height:22px;padding:0 6px;">跑</button>
+                  <button class="btn small" data-cron-del="${j.id}" style="min-height:22px;padding:0 6px;color:#ef4444;">删</button>
+                </span>
+              </div>`).join('') || '<span class="muted">暂无定时任务</span>'}
+            </div>
+          </div>
+          <div class="card" style="padding:12px;">
+            <h4 style="margin:0 0 8px;">🔕 告警维护静默窗口（${(sil.silences || []).length}）</h4>
+            <form id="v30-sil-form" style="display:flex;gap:6px;margin-bottom:8px;">
+              <input name="name" placeholder="发版维护" required style="padding:4px 8px;font-size:12px;" />
+              <input name="minutes" type="number" min="5" value="60" style="width:72px;padding:4px 6px;font-size:12px;" title="静默分钟数" />
+              <button class="btn small btn-primary">静默</button>
+            </form>
+            <div class="small" style="max-height:130px;overflow-y:auto;">
+              ${(sil.silences || []).map((s) => `<div style="display:flex;justify-content:space-between;padding:3px 0;gap:6px;">
+                <span>${esc(s.name)} <span class="muted">至 ${esc(String(s.ends_at).slice(11, 16))}</span></span>
+                <button class="btn small" data-sil-del="${s.id}" style="min-height:22px;padding:0 6px;color:#ef4444;">取消</button>
+              </div>`).join('') || '<span class="muted">当前无静默窗口</span>'}
+            </div>
+          </div>
+          <div class="card" style="padding:12px;">
+            <h4 style="margin:0 0 8px;">🎫 私密专栏邀请码 & Obsidian 同步</h4>
+            <form id="v30-inv-form" style="display:flex;gap:6px;margin-bottom:6px;">
+              <input name="series_slug" placeholder="专栏 slug（可留空）" style="padding:4px 8px;font-size:12px;" />
+              <button class="btn small btn-primary">生成</button>
+            </form>
+            <div class="small" style="margin-bottom:8px;">
+              ${(inv.codes || []).slice(0, 5).map((c) => `<div style="display:flex;justify-content:space-between;padding:2px 0;"><code>${esc(c.code)} (${c.used_count}/${c.max_uses})</code><button class="btn small" data-inv-del="${c.id}" style="min-height:22px;padding:0 6px;color:#ef4444;">删</button></div>`).join('')}
+            </div>
+            <div class="muted" style="font-size:11.5px;border-top:1px dashed var(--border);padding-top:6px;">
+              Obsidian 同步：<code>GET /api/sync/obsidian/pull</code> · <code>POST /api/sync/obsidian/push</code>（请求头带 <code>X-API-Key</code>）
+            </div>
+          </div>
+        </div>`;
+      document.getElementById('v30-cron-form').onsubmit = async (e) => {
+        e.preventDefault();
+        const fd = new FormData(e.target);
+        await api('/api/admin/cron-jobs', { method: 'POST', body: JSON.stringify(Object.fromEntries(fd.entries())) });
+        toast('定时任务已添加 ✓', 'ok');
+        wrap.innerHTML = ''; v30Btn.click();
+      };
+      wrap.querySelectorAll('[data-cron-run]').forEach((b) => { b.onclick = async () => { const r = await api(`/api/admin/cron-jobs/${b.dataset.cronRun}/run`, { method: 'POST' }); toast(`执行成功（${r.durationMs}ms）`, 'ok'); }; });
+      wrap.querySelectorAll('[data-cron-del]').forEach((b) => { b.onclick = async () => { await api(`/api/admin/cron-jobs/${b.dataset.cronDel}`, { method: 'DELETE' }); wrap.innerHTML = ''; v30Btn.click(); }; });
+      document.getElementById('v30-sil-form').onsubmit = async (e) => {
+        e.preventDefault();
+        const fd = new FormData(e.target);
+        await api('/api/admin/alert-silences', { method: 'POST', body: JSON.stringify({ name: fd.get('name'), minutes: Number(fd.get('minutes')) || 60 }) });
+        toast('已开启告警静默窗口 ✓', 'ok');
+        wrap.innerHTML = ''; v30Btn.click();
+      };
+      wrap.querySelectorAll('[data-sil-del]').forEach((b) => { b.onclick = async () => { await api(`/api/admin/alert-silences/${b.dataset.silDel}`, { method: 'DELETE' }); wrap.innerHTML = ''; v30Btn.click(); }; });
+      document.getElementById('v30-inv-form').onsubmit = async (e) => {
+        e.preventDefault();
+        const r = await api('/api/admin/invite-codes', { method: 'POST', body: JSON.stringify({ series_slug: e.target.series_slug.value }) });
+        window.auraCopy(r.code, `已生成邀请码：${r.code}`);
+        wrap.innerHTML = ''; v30Btn.click();
+      };
+      wrap.querySelectorAll('[data-inv-del]').forEach((b) => { b.onclick = async () => { await api(`/api/admin/invite-codes/${b.dataset.invDel}`, { method: 'DELETE' }); wrap.innerHTML = ''; v30Btn.click(); }; });
     };
     document.getElementById('act-backup').onclick = async () => {
       if (!confirm('确认立即创建数据库快照备份？')) return;

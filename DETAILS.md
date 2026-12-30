@@ -104,3 +104,15 @@
   - 在线登录会话设备管理与踢下线：`GET /api/admin/sessions`、`DELETE /api/admin/sessions/:id`。
   - RBAC 多用户角色管理基础：`GET/POST/DELETE /api/admin/users`（`admin` / `ops` / `editor` / `viewer`）。
   - 评论/留言本地敏感词与蜜罐反垃圾检测：`POST /api/admin/spam/check`。
+
+## 五、V3.0.0 自动化运维、双向同步与体验升级
+
+- **可视化 Cron 定时任务中心**（`cron_jobs`）：支持 `daily:HH:MM` 与 `every:<秒>` 语法，后台可创建、立即执行、删除并记录耗时与输出（`GET/POST/DELETE /api/admin/cron-jobs`、`POST /api/admin/cron-jobs/:id/run`）。
+- **告警维护静默窗口**（`alert_silences`）：发版或维护期间自动抑制 Webhook 告警推送（`GET/POST/DELETE /api/admin/alert-silences`）。
+- **WebSSH 录像存储接口**（`bastion_recordings`）：`GET /api/admin/bastion/recordings`。
+- **Obsidian 双向同步 API**（基于 `X-API-Key` 鉴权）：
+  - `GET /api/sync/obsidian/pull` — 拉取全站笔记及目录路径。
+  - `POST /api/sync/obsidian/push` — 推送 Markdown 并自动按 `importRules.mjs` 映射分类/专栏。
+- **文章版本 Diff 对比**：`GET /api/admin/posts/:id/revisions/:revId/diff`（历史记录面板点击 `Diff 对比` 高亮查看增删行）。
+- **私密专栏邀请码**：`invite_codes` 表 + `GET/POST/DELETE /api/admin/invite-codes` + `POST /api/series/:slug/verify-invite`。
+- **全文检索与 `Ctrl + K` 命令面板升级**：搜索匹配标题、摘要、正文与代码块并返回高亮上下文片段；命令面板新增页面快捷跳转、深浅色切换与一键打印。

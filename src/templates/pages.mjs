@@ -191,15 +191,43 @@ export function renderLayout({ title, description = '', settings = {}, activeNav
         var re = new RegExp('(' + q.replace(/[.*+?^$\{\}()|[\]\\]/g, '\\$&') + ')', 'ig');
         return safe.replace(re, '<mark>$1</mark>');
       }
+      var quickCmds = [
+        { label: '📚 前往专栏文档', href: '/series/' },
+        { label: '🕸️ 打开知识图谱', href: '/graph/' },
+        { label: '🔖 查看我的收藏与进度', href: '/bookmarks/' },
+        { label: '🛠 打开 SRE 运维工具箱', href: '/tools/' },
+        { label: '🤖 打开 AI 知识问答', href: '/qa/' },
+        { label: '⚙️ 进入管理后台', href: '/admin/' },
+        { label: '🌓 切换深浅色主题', action: 'theme' },
+        { label: '🖨️ 打印 / 导出当前页 PDF', action: 'print' },
+      ];
+      function renderQuickCmds(filter) {
+        var f = (filter || '').toLowerCase();
+        return quickCmds.filter(function (c) { return !f || c.label.toLowerCase().indexOf(f) !== -1; }).map(function (c) {
+          return c.href
+            ? '<a class="search-hit" href="' + c.href + '"><strong>' + c.label + '</strong></a>'
+            : '<a class="search-hit" href="#" data-qcmd="' + c.action + '"><strong>' + c.label + '</strong></a>';
+        }).join('');
+      }
       function openSearch() {
         if (!modal) return;
         modal.hidden = false;
+        if (sRes && !sInput.value.trim()) sRes.innerHTML = '<div class="muted" style="margin-bottom:6px;">⚡ 快捷命令</div>' + renderQuickCmds('');
         setTimeout(function () { sInput && sInput.focus(); }, 20);
       }
       function closeSearch() { if (modal) modal.hidden = true; }
       if (sBtn) sBtn.addEventListener('click', openSearch);
       if (sClose) sClose.addEventListener('click', closeSearch);
       if (modal) modal.addEventListener('click', function (e) { if (e.target === modal) closeSearch(); });
+      if (sRes) sRes.addEventListener('click', function (e) {
+        var hit = e.target.closest && e.target.closest('[data-qcmd]');
+        if (!hit) return;
+        e.preventDefault();
+        var act = hit.getAttribute('data-qcmd');
+        closeSearch();
+        if (act === 'theme' && btn) btn.click();
+        else if (act === 'print') window.print();
+      });
       document.addEventListener('keydown', function (e) {
         if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openSearch(); }
         else if (e.key === 'Escape' && modal && !modal.hidden) closeSearch();
@@ -207,18 +235,20 @@ export function renderLayout({ title, description = '', settings = {}, activeNav
       if (sInput) sInput.addEventListener('input', function () {
         clearTimeout(sTimer);
         var q = sInput.value.trim();
-        if (!q) { sRes.innerHTML = '输入关键词开始检索…'; return; }
+        if (!q) { sRes.innerHTML = '<div class="muted" style="margin-bottom:6px;">⚡ 快捷命令</div>' + renderQuickCmds(''); return; }
         sTimer = setTimeout(function () {
           fetch('/api/search?q=' + encodeURIComponent(q))
             .then(function (r) { return r.json(); })
             .then(function (d) {
               var items = d.results || [];
-              if (!items.length) { sRes.innerHTML = '未找到匹配文章。'; return; }
-              sRes.innerHTML = items.map(function (p) {
+              var qHtml = renderQuickCmds(q);
+              var aHtml = items.map(function (p) {
                 return '<a class="search-hit" href="/blog/' + encodeURIComponent(p.slug) + '/">'
                   + '<strong>' + hi(p.title, q) + '</strong>'
-                  + '<div class="muted" style="margin-top:2px;">' + hi(p.summary || '', q) + '</div></a>';
+                  + '<div class="muted" style="margin-top:2px;">' + hi(p.snippet || p.summary || '', q) + '</div></a>';
               }).join('');
+              sRes.innerHTML = (qHtml ? '<div class="muted" style="margin-bottom:4px;">⚡ 匹配命令</div>' + qHtml : '')
+                + (aHtml ? '<div class="muted" style="margin:6px 0 4px;">📄 匹配文章/代码块</div>' + aHtml : (qHtml ? '' : '未找到匹配文章或命令。'));
             }).catch(function () { sRes.innerHTML = '检索失败，请稍后重试。'; });
         }, 180);
       });
@@ -1028,7 +1058,7 @@ export function renderAdminPage({ settings }) {
     settings,
     activeNav: '/admin/',
     bodyHtml,
-    extraScript: '<script src="/js/admin.js?v=20261230v29"></script>',
+    extraScript: '<script src="/js/admin.js?v=20261230v30"></script>',
   });
 }
 
