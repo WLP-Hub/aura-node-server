@@ -115,29 +115,29 @@ export function renderLayout({ title, description = '', settings = {}, activeNav
       };
       // 全局安全 Markdown 渲染器（前后台通用：AI 报告、聊天、弹窗、问答、日志解读）
       window.auraRenderMd = function (src) {
-        var raw = String(src == null ? '' : src).replace(/\r\n/g, '\n');
+        var raw = String(src == null ? '' : src).replace(/\\r\\n/g, '\\n');
         function escM(t) {
           return String(t || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
         }
         var blocks = [];
         // 1. 先提取 fenced code blocks 避免被行内规则破坏
-        raw = raw.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, function (_, lang, code) {
+        raw = raw.replace(new RegExp('\\x60\\x60\\x60([a-zA-Z0-9_-]*)\\n([\\s\\S]*?)\\x60\\x60\\x60', 'g'), function (_, lang, code) {
           var idx = blocks.length;
           blocks.push(
             '<div class="code-block md-mini-code"><div class="code-head"><span>' + escM(lang || 'text') + '</span>'
             + '<button type="button" class="copy-btn" data-copy-code="1">复制</button></div>'
-            + '<pre><code>' + escM(code.replace(/\n$/, '')) + '</code></pre></div>'
+            + '<pre><code>' + escM(code.replace(/\\n$/, '')) + '</code></pre></div>'
           );
-          return '\n@@AURABLOCK' + idx + '@@\n';
+          return '\\n@@AURABLOCK' + idx + '@@\\n';
         });
         // 2. 转义剩余文本
-        var lines = escM(raw).split('\n');
+        var lines = escM(raw).split('\\n');
         function inline(s) {
           return s
-            .replace(/`([^`\n]+)`/g, '<code>$1</code>')
-            .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
-            .replace(/\*([^*\n]+)\*/g, '<em>$1</em>')
-            .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+|\/[^\s)]*)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+            .replace(new RegExp('\\x60([^\\x60\\n]+)\\x60', 'g'), '<code>$1</code>')
+            .replace(/\\*\\*([^*\\n]+)\\*\\*/g, '<strong>$1</strong>')
+            .replace(/\\*([^*\\n]+)\\*/g, '<em>$1</em>')
+            .replace(/\\[([^\\]]+)\\]\\((https?:\\/\\/[^\\s)]+|\\/[^\\s)]*)\\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
         }
         var out = [];
         var inUl = false;
@@ -151,25 +151,25 @@ export function renderLayout({ title, description = '', settings = {}, activeNav
         for (var i = 0; i < lines.length; i++) {
           var ln = lines[i];
           var trimmed = ln.trim();
-          var bm = trimmed.match(/^@@AURABLOCK(\d+)@@$/);
+          var bm = trimmed.match(/^@@AURABLOCK(\\d+)@@$/);
           if (bm) { closeLists(); out.push(blocks[Number(bm[1])] || ''); continue; }
           if (!trimmed) { closeLists(); continue; }
           if (/^---+$/.test(trimmed)) { closeLists(); out.push('<hr />'); continue; }
-          var hm = trimmed.match(/^(#{1,4})\s+(.+)$/);
+          var hm = trimmed.match(/^(#{1,4})\\s+(.+)$/);
           if (hm) {
             closeLists();
             var lv = Math.min(4, Math.max(2, hm[1].length));
             out.push('<h' + lv + '>' + inline(hm[2]) + '</h' + lv + '>');
             continue;
           }
-          if (/^&gt;\s?/.test(trimmed)) {
+          if (/^&gt;\\s?/.test(trimmed)) {
             closeLists();
-            out.push('<blockquote>' + inline(trimmed.replace(/^&gt;\s?/, '')) + '</blockquote>');
+            out.push('<blockquote>' + inline(trimmed.replace(/^&gt;\\s?/, '')) + '</blockquote>');
             continue;
           }
           // 表格行
-          if (/^\|.+\|$/.test(trimmed)) {
-            if (/^\|[\s:|-]+\|$/.test(trimmed)) continue;
+          if (/^\\|.+\\|$/.test(trimmed)) {
+            if (/^\\|[\\s:|-]+\\|$/.test(trimmed)) continue;
             var cells = trimmed.slice(1, -1).split('|').map(function (c) { return inline(c.trim()); });
             if (!inTable) {
               closeLists();
@@ -180,7 +180,7 @@ export function renderLayout({ title, description = '', settings = {}, activeNav
             }
             continue;
           }
-          var ulm = trimmed.match(/^[-*]\s+(.+)$/);
+          var ulm = trimmed.match(/^[-*]\\s+(.+)$/);
           if (ulm) {
             if (inOl) { out.push('</ol>'); inOl = false; }
             if (inTable) { out.push('</tbody></table></div>'); inTable = false; }
@@ -188,7 +188,7 @@ export function renderLayout({ title, description = '', settings = {}, activeNav
             out.push('<li>' + inline(ulm[1]) + '</li>');
             continue;
           }
-          var olm = trimmed.match(/^\d+\.\s+(.+)$/);
+          var olm = trimmed.match(/^\\d+\\.\\s+(.+)$/);
           if (olm) {
             if (inUl) { out.push('</ul>'); inUl = false; }
             if (inTable) { out.push('</tbody></table></div>'); inTable = false; }
