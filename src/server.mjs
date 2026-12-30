@@ -2015,15 +2015,15 @@ async function handleRequest(req, res) {
             ? resolveFolderRule(relPath, meta, { stripRootFolder, autoCreateBoth, keepDirPrefix })
             : resolveFolderRule(fileName, meta, { stripRootFolder: false, autoCreateBoth: false, keepDirPrefix });
 
-          let catName = mapped.category;
-          let seriesName = mapped.series;
+          let catName = it.overrideCategory !== undefined ? String(it.overrideCategory || '').trim() : mapped.category;
+          let seriesName = it.overrideSeries !== undefined ? String(it.overrideSeries || '').trim() : mapped.series;
           let tags = [...mapped.tags];
           const title = mapped.title;
-          const seriesOrder = mapped.seriesOrder;
-          let ruleUsed = mapped.rule;
+          const seriesOrder = it.overrideOrder !== undefined && it.overrideOrder !== '' ? Number(it.overrideOrder) || 0 : mapped.seriesOrder;
+          let ruleUsed = (it.overrideCategory !== undefined || it.overrideSeries !== undefined) ? 'manual' : mapped.rule;
 
           // 2) 本地规则与 Frontmatter 均未命中 → AI / 关键词兜底
-          if (!mapped.ruleMatched && aiFallback) {
+          if (!catName && !seriesName && !mapped.ruleMatched && aiFallback) {
             const fb = await fallbackClassifyPost({ title, content, allowAI: true });
             catName = fb.category || catName;
             seriesName = fb.series || seriesName;

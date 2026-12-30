@@ -1481,48 +1481,91 @@
       const stripOrd = (s) => String(s || '').replace(/^\d{1,3}[\s._-]+/, '').trim();
       const getOrd = (s) => { const m = String(s || '').match(/^(\d{1,3})[\s._-]+/); return m ? Number(m[1]) : 0; };
 
+      // 每一行的可编辑映射状态（用户可以手动改分类/专栏/排序或移除该文件）
+      let plan = [];
+      const buildPlan = () => {
+        const mapFolders = document.getElementById('imp-map-folders').checked;
+        const stripRoot = document.getElementById('imp-strip-root').checked;
+        const autoBoth = document.getElementById('imp-auto-both').checked;
+        plan = files.slice(0, 300).map((f, idx) => {
+          const rel = String(f.webkitRelativePath || f.name || '').replace(/\\/g, '/').replace(/^\/+/, '');
+          const parts = rel.split('/').filter(Boolean);
+          const fn = parts[parts.length - 1] || f.name;
+          const order = getOrd(fn.replace(/\.(md|markdown)$/i, ''));
+          let dirs = parts.slice(0, -1);
+          if (stripRoot && dirs.length >= 1) dirs = dirs.slice(1);
+          const depth = dirs.length;
+          const category = mapFolders && depth >= 1 ? (stripOrd(dirs[0]) || dirs[0]) : '';
+          const series = mapFolders && depth >= 2
+            ? dirs.slice(1).map((d) => stripOrd(d) || d).join(' · ')
+            : (mapFolders && autoBoth && category ? category : '');
+          return { id: idx, file: f, rel, depth, category, series, order, skip: false };
+        });
+      };
+
       const old = document.getElementById('aura-import-modal');
       if (old) old.remove();
       const modal = document.createElement('div');
       modal.id = 'aura-import-modal';
       modal.className = 'search-modal';
       modal.innerHTML = `
-        <div class="search-dialog card" style="max-width:760px;text-align:left;">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px;">
-            <strong class="small">${isFolder ? '📁 文件夹批量导入预览' : '📄 Markdown 批量导入预览'}（共 ${files.length} 篇）</strong>
+        <div class="search-dialog card" style="max-width:980px;width:95vw;text-align:left;padding:18px 20px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;gap:8px;">
+            <strong style="font-size:15px;">${isFolder ? '📁 文件夹批量导入预览' : '📄 Markdown 批量导入预览'}（共 ${Math.min(files.length, 300)} 篇）</strong>
             <button type="button" class="btn small" id="imp-close">关闭</button>
           </div>
-          <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center;padding:10px 12px;border-radius:10px;background:rgba(118,128,249,.07);border:1px solid rgba(118,128,249,.2);margin-bottom:10px;font-size:12.5px;">
-            <label style="display:flex;align-items:center;gap:5px;cursor:pointer;">
-              <input type="checkbox" id="imp-map-folders" ${isFolder ? 'checked' : ''} /> 文件夹自动映射分类/专栏
-            </label>
-            <label style="display:flex;align-items:center;gap:5px;cursor:pointer;" title="默认不忽略：所选根目录本身作为第 1 层分类（如 Linux运维全栈教程）">
-              <input type="checkbox" id="imp-strip-root" /> 忽略最外层根文件夹
-            </label>
-            <label style="display:flex;align-items:center;gap:5px;cursor:pointer;" title="纯本地规则：只有 1 层目录时，自动同时创建「分类」和同名「专栏 / 系列」">
-              <input type="checkbox" id="imp-auto-both" ${isFolder ? 'checked' : ''} /> 1层同建分类与专栏
-            </label>
-            <label style="display:flex;align-items:center;gap:5px;cursor:pointer;" title="当文件为 0 层散落文件且无 Frontmatter 时，尝试 AI（或本地关键词）兜底归类">
-              <input type="checkbox" id="imp-ai-fallback" checked /> 规则未命中 AI 兜底
-            </label>
-            <label style="display:flex;align-items:center;gap:5px;">
-              <span>状态：</span>
-              <select id="imp-status" style="width:auto;padding:3px 6px;">
-                <option value="draft">存为草稿</option>
-                <option value="published">立即发布</option>
-              </select>
-            </label>
-            <label style="display:flex;align-items:center;gap:5px;">
-              <span>同名文章：</span>
-              <select id="imp-dup" style="width:auto;padding:3px 6px;">
-                <option value="rename">自动重命名</option>
-                <option value="skip">跳过已有</option>
-                <option value="overwrite">覆盖更新</option>
-              </select>
-            </label>
+          <div style="padding:12px 14px;border-radius:12px;background:rgba(118,128,249,.07);border:1px solid rgba(118,128,249,.2);margin-bottom:10px;font-size:12.5px;display:grid;gap:10px;">
+            <div style="display:flex;flex-wrap:wrap;gap:14px 20px;align-items:center;">
+              <label style="display:inline-flex;align-items:center;gap:6px;white-space:nowrap;cursor:pointer;">
+                <input type="checkbox" id="imp-map-folders" ${isFolder ? 'checked' : ''} style="width:auto;margin:0;flex-shrink:0;" /> <span>自动映射层级</span>
+              </label>
+              <label style="display:inline-flex;align-items:center;gap:6px;white-space:nowrap;cursor:pointer;" title="默认不忽略：所选根目录本身作为第 1 层分类">
+                <input type="checkbox" id="imp-strip-root" style="width:auto;margin:0;flex-shrink:0;" /> <span>忽略根目录</span>
+              </label>
+              <label style="display:inline-flex;align-items:center;gap:6px;white-space:nowrap;cursor:pointer;" title="只有 1 层目录时同步创建同名专栏/系列">
+                <input type="checkbox" id="imp-auto-both" ${isFolder ? 'checked' : ''} style="width:auto;margin:0;flex-shrink:0;" /> <span>1层同建分类与专栏</span>
+              </label>
+              <label style="display:inline-flex;align-items:center;gap:6px;white-space:nowrap;cursor:pointer;" title="0 层散落文件且无 Frontmatter 时使用 AI 或关键词兜底">
+                <input type="checkbox" id="imp-ai-fallback" checked style="width:auto;margin:0;flex-shrink:0;" /> <span>未命中 AI 兜底</span>
+              </label>
+            </div>
+            <div style="display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;">
+              <label style="display:inline-flex;align-items:center;gap:6px;white-space:nowrap;">
+                <span>发布状态：</span>
+                <select id="imp-status" style="width:auto;padding:4px 8px;">
+                  <option value="draft">存为草稿</option>
+                  <option value="published">立即发布</option>
+                </select>
+              </label>
+              <label style="display:inline-flex;align-items:center;gap:6px;white-space:nowrap;">
+                <span>同名文章：</span>
+                <select id="imp-dup" style="width:auto;padding:4px 8px;">
+                  <option value="rename">自动重命名</option>
+                  <option value="skip">跳过已有</option>
+                  <option value="overwrite">覆盖更新</option>
+                </select>
+              </label>
+              <div style="display:inline-flex;align-items:center;gap:6px;margin-left:auto;">
+                <input id="imp-batch-cat" placeholder="统一改1层分类名…" style="width:150px;padding:4px 8px;font-size:12px;" />
+                <button type="button" class="btn small" id="imp-apply-cat">一键应用</button>
+              </div>
+            </div>
           </div>
           <div id="imp-summary" class="muted small" style="margin-bottom:8px;"></div>
-          <div id="imp-list" class="fixed-scroll-md" style="max-height:260px;font-size:12.5px;"></div>
+          <div class="fixed-scroll-md" style="max-height:320px;padding:0;overflow:auto;">
+            <table style="width:100%;border-collapse:collapse;font-size:12px;">
+              <thead style="position:sticky;top:0;background:var(--card);z-index:2;border-bottom:1px solid var(--border);">
+                <tr style="text-align:left;">
+                  <th style="padding:8px 10px;">层级 / 完整路径</th>
+                  <th style="padding:8px 6px;width:165px;">分类（1层，可改）</th>
+                  <th style="padding:8px 6px;width:190px;">专栏/系列（2层，可改）</th>
+                  <th style="padding:8px 6px;width:62px;">排序</th>
+                  <th style="padding:8px 6px;width:44px;text-align:center;">删</th>
+                </tr>
+              </thead>
+              <tbody id="imp-tbody"></tbody>
+            </table>
+          </div>
           <div id="imp-bar-wrap" hidden style="margin-top:12px;">
             <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:5px;">
               <strong id="imp-bar-label">准备中…</strong>
@@ -1534,8 +1577,8 @@
             <div id="imp-bar-stats" class="muted small mono" style="margin-top:6px;">新建 0 · 更新 0 · 跳过 0</div>
           </div>
           <div style="display:flex;justify-content:space-between;align-items:center;margin-top:12px;gap:8px;flex-wrap:wrap;">
-            <span id="imp-progress" class="muted small">确认映射无误后点击开始导入（支持最多 300 篇，自动分批上传）。</span>
-            <button type="button" class="btn btn-primary small" id="imp-start">确认导入（${Math.min(files.length, 300)} 篇）</button>
+            <span id="imp-progress" class="muted small">可以直接在表格中修改每篇的分类/专栏/排序，或点 × 移除不想导入的文件。</span>
+            <button type="button" class="btn btn-primary small" id="imp-start">确认导入</button>
           </div>
         </div>`;
       document.body.appendChild(modal);
@@ -1543,38 +1586,61 @@
       modal.addEventListener('click', (e) => { if (e.target === modal) close(); });
       document.getElementById('imp-close').onclick = close;
 
-      const renderPreview = () => {
-        const mapFolders = document.getElementById('imp-map-folders').checked;
-        const stripRoot = document.getElementById('imp-strip-root').checked;
-        const autoBoth = document.getElementById('imp-auto-both').checked;
-        const cats = new Set();
-        const sers = new Set();
-        const rows = files.slice(0, 300).map((f) => {
-          const rel = String(f.webkitRelativePath || f.name || '').replace(/\\/g, '/').replace(/^\/+/, '');
-          const parts = rel.split('/').filter(Boolean);
-          const fn = parts[parts.length - 1] || f.name;
-          const ord = getOrd(fn.replace(/\.(md|markdown)$/i, ''));
-          let dirs = parts.slice(0, -1);
-          if (stripRoot && dirs.length >= 1) dirs = dirs.slice(1);
-          const cat = mapFolders && dirs.length >= 1 ? (stripOrd(dirs[0]) || dirs[0]) : '';
-          const ser = mapFolders && dirs.length >= 2
-            ? dirs.slice(1).map((d) => stripOrd(d) || d).join(' · ')
-            : (mapFolders && autoBoth && cat ? cat : '');
-          const depthTag = !mapFolders ? '关闭' : dirs.length === 0 ? '兜底' : dirs.length === 1 ? '1层' : dirs.length === 2 ? '2层' : '3层+';
-          if (cat) cats.add(cat);
-          if (ser) sers.add(ser);
-          return `<div style="display:flex;justify-content:space-between;gap:10px;padding:4px 0;border-bottom:1px solid rgba(148,163,184,.12);">
-            <span class="mono" style="overflow-wrap:anywhere;">${esc(rel)}</span>
-            <span class="muted" style="white-space:nowrap;"><span class="badge small">${depthTag}</span> ${cat ? `分类:${esc(cat)}` : '待兜底'}${ser ? ` · 专栏:${esc(ser)}` : ''}${ord ? ` · #${ord}` : ''}</span>
-          </div>`;
-        });
-        document.getElementById('imp-summary').textContent = `预计识别分类 ${cats.size} 个${cats.size ? `（${Array.from(cats).slice(0, 6).join('、')}${cats.size > 6 ? '…' : ''}）` : ''}，专栏 ${sers.size} 个${sers.size ? `（${Array.from(sers).slice(0, 5).join('、')}${sers.size > 5 ? '…' : ''}）` : ''}。若文章内含 Frontmatter 则优先使用 Frontmatter 字段。`;
-        document.getElementById('imp-list').innerHTML = rows.join('');
+      const updateSummary = () => {
+        const active = plan.filter((p) => !p.skip);
+        const cats = new Set(active.map((p) => p.category).filter(Boolean));
+        const sers = new Set(active.map((p) => p.series).filter(Boolean));
+        document.getElementById('imp-summary').textContent = `待导入 ${active.length} 篇（已排除 ${plan.length - active.length} 篇） · 识别分类 ${cats.size} 个${cats.size ? `（${Array.from(cats).slice(0, 5).join('、')}${cats.size > 5 ? '…' : ''}）` : ''} · 专栏 ${sers.size} 个${sers.size ? `（${Array.from(sers).slice(0, 4).join('、')}${sers.size > 4 ? '…' : ''}）` : ''}`;
+        const startBtn = document.getElementById('imp-start');
+        if (startBtn && startBtn.dataset.done !== '1') startBtn.textContent = `确认导入（${active.length} 篇）`;
       };
-      renderPreview();
-      document.getElementById('imp-map-folders').onchange = renderPreview;
-      document.getElementById('imp-strip-root').onchange = renderPreview;
-      document.getElementById('imp-auto-both').onchange = renderPreview;
+
+      const renderTable = () => {
+        const tbody = document.getElementById('imp-tbody');
+        tbody.innerHTML = plan.map((p) => {
+          const depthTag = p.depth === 0 ? '兜底' : p.depth === 1 ? '1层' : p.depth === 2 ? '2层' : '3层+';
+          return `<tr data-row="${p.id}" style="border-bottom:1px solid rgba(148,163,184,.12);${p.skip ? 'opacity:.38;text-decoration:line-through;' : ''}">
+            <td style="padding:6px 10px;vertical-align:middle;">
+              <span class="badge small" style="margin-right:6px;">${depthTag}</span>
+              <span class="mono" style="overflow-wrap:anywhere;">${esc(p.rel)}</span>
+            </td>
+            <td style="padding:4px 6px;"><input class="imp-cat-in" data-id="${p.id}" value="${esc(p.category)}" placeholder="留空待兜底" style="padding:4px 6px;font-size:12px;" /></td>
+            <td style="padding:4px 6px;"><input class="imp-ser-in" data-id="${p.id}" value="${esc(p.series)}" placeholder="无专栏" style="padding:4px 6px;font-size:12px;" /></td>
+            <td style="padding:4px 6px;"><input class="imp-ord-in" data-id="${p.id}" type="number" value="${p.order}" style="padding:4px 5px;font-size:12px;width:54px;" /></td>
+            <td style="padding:4px 6px;text-align:center;"><button type="button" class="btn small imp-skip-btn" data-id="${p.id}" style="min-height:26px;padding:0 8px;" title="${p.skip ? '恢复导入' : '排除此文件'}">${p.skip ? '↩' : '×'}</button></td>
+          </tr>`;
+        }).join('');
+        tbody.querySelectorAll('.imp-cat-in').forEach((inp) => {
+          inp.oninput = () => { const row = plan[Number(inp.dataset.id)]; if (row) row.category = inp.value.trim(); updateSummary(); };
+        });
+        tbody.querySelectorAll('.imp-ser-in').forEach((inp) => {
+          inp.oninput = () => { const row = plan[Number(inp.dataset.id)]; if (row) row.series = inp.value.trim(); updateSummary(); };
+        });
+        tbody.querySelectorAll('.imp-ord-in').forEach((inp) => {
+          inp.oninput = () => { const row = plan[Number(inp.dataset.id)]; if (row) row.order = Number(inp.value) || 0; };
+        });
+        tbody.querySelectorAll('.imp-skip-btn').forEach((btn) => {
+          btn.onclick = () => {
+            const row = plan[Number(btn.dataset.id)];
+            if (row) row.skip = !row.skip;
+            renderTable();
+          };
+        });
+        updateSummary();
+      };
+
+      const rebuild = () => { buildPlan(); renderTable(); };
+      rebuild();
+      document.getElementById('imp-map-folders').onchange = rebuild;
+      document.getElementById('imp-strip-root').onchange = rebuild;
+      document.getElementById('imp-auto-both').onchange = rebuild;
+      document.getElementById('imp-apply-cat').onclick = () => {
+        const val = document.getElementById('imp-batch-cat').value.trim();
+        if (!val) { toast('请先输入要统一修改的分类名', 'err'); return; }
+        plan.forEach((p) => { if (!p.skip) p.category = val; });
+        renderTable();
+        toast(`已将全部待导入文件分类统一设为「${val}」`, 'ok');
+      };
 
       document.getElementById('imp-start').onclick = async () => {
         const startBtn = document.getElementById('imp-start');
@@ -1590,6 +1656,11 @@
           renderPosts(el);
           return;
         }
+        const activePlan = plan.filter((p) => !p.skip);
+        if (!activePlan.length) {
+          toast('没有待导入的文件', 'err');
+          return;
+        }
         startBtn.disabled = true;
         barWrap.hidden = false;
         const mapFolders = document.getElementById('imp-map-folders').checked;
@@ -1600,8 +1671,7 @@
         const duplicateStrategy = document.getElementById('imp-dup').value;
 
         try {
-          const targetFiles = files.slice(0, 300);
-          const total = targetFiles.length;
+          const total = activePlan.length;
           let totalNew = 0;
           let totalUpd = 0;
           let totalSkip = 0;
@@ -1610,18 +1680,21 @@
           let done = 0;
           const chunkSize = 20;
           for (let i = 0; i < total; i += chunkSize) {
-            const slice = targetFiles.slice(i, i + chunkSize);
-            barLabel.textContent = `正在导入 ${i + 1} - ${Math.min(i + slice.length, total)} / ${total} 篇（${slice[0].name}…）`;
+            const slice = activePlan.slice(i, i + chunkSize);
+            barLabel.textContent = `正在导入 ${i + 1} - ${Math.min(i + slice.length, total)} / ${total} 篇（${slice[0].file.name}…）`;
             const payloadFiles = await Promise.all(
-              slice.map((f) => new Promise((resolve) => {
+              slice.map((item) => new Promise((resolve) => {
                 const r = new FileReader();
                 r.onload = () => resolve({
-                  filename: f.name,
-                  relativePath: f.webkitRelativePath || f.name,
+                  filename: item.file.name,
+                  relativePath: item.rel,
+                  overrideCategory: item.category,
+                  overrideSeries: item.series,
+                  overrideOrder: item.order,
                   markdown: String(r.result || ''),
                 });
-                r.onerror = () => resolve({ filename: f.name, relativePath: f.webkitRelativePath || f.name, markdown: '' });
-                r.readAsText(f);
+                r.onerror = () => resolve({ filename: item.file.name, relativePath: item.rel, markdown: '' });
+                r.readAsText(item.file);
               }))
             );
             const res = await api('/api/admin/posts/import-batch', {
