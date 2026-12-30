@@ -334,6 +334,58 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    // 卷（Volumes）与网络（Networks）管理
+    if (method === 'GET' && url === '/api/volumes') {
+      if (!checkAuth(req)) {
+        res.writeHead(401, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: 'unauthorized' }));
+        return;
+      }
+      const dRes = await dockerRequest('/volumes', 'GET');
+      const volumes = (dRes.data?.Volumes || []).map((v) => ({
+        name: v.Name,
+        driver: v.Driver,
+        mountpoint: v.Mountpoint,
+        createdAt: v.CreatedAt || '',
+      }));
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ ok: true, volumes }));
+      return;
+    }
+    if (method === 'POST' && url === '/api/volumes/prune') {
+      if (!checkAuth(req)) {
+        res.writeHead(401, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: 'unauthorized' }));
+        return;
+      }
+      const dRes = await dockerRequest('/volumes/prune', 'POST');
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({
+        ok: true,
+        deletedCount: (dRes.data?.VolumesDeleted || []).length,
+        spaceReclaimed: dRes.data?.SpaceReclaimed || 0,
+      }));
+      return;
+    }
+    if (method === 'GET' && url === '/api/networks') {
+      if (!checkAuth(req)) {
+        res.writeHead(401, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: 'unauthorized' }));
+        return;
+      }
+      const dRes = await dockerRequest('/networks', 'GET');
+      const networks = (Array.isArray(dRes.data) ? dRes.data : []).map((n) => ({
+        id: (n.Id || '').slice(0, 12),
+        name: n.Name,
+        driver: n.Driver,
+        scope: n.Scope,
+        subnet: n.IPAM?.Config?.[0]?.Subnet || '-',
+      }));
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ ok: true, networks }));
+      return;
+    }
+
     const items = await collectContainers();
     if (url === '/metrics') {
       res.writeHead(200, { 'Content-Type': 'text/plain; version=0.0.4; charset=utf-8' });

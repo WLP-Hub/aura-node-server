@@ -351,6 +351,30 @@ export function initDB() {
       sort_order INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS monitors (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      url TEXT NOT NULL,
+      enabled INTEGER NOT NULL DEFAULT 1,
+      last_up INTEGER DEFAULT NULL,
+      last_status INTEGER DEFAULT 0,
+      last_latency_ms INTEGER DEFAULT 0,
+      last_checked_at TEXT,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS hosts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      ip TEXT NOT NULL,
+      port INTEGER NOT NULL DEFAULT 22,
+      username TEXT NOT NULL DEFAULT 'root',
+      role TEXT DEFAULT '',
+      expire_at TEXT DEFAULT '',
+      note TEXT DEFAULT '',
+      created_at TEXT NOT NULL
+    );
   `);
 
   seedDefaults(db);
@@ -399,6 +423,23 @@ export function initDB() {
     insBm.run('代码与文档', 'SRE 工具箱', '/tools/', '纯本地运维脚本与计算工具', 2, now);
     insBm.run('代码与文档', 'Docker Docs', 'https://docs.docker.com/', 'Docker 官方参考文档', 3, now);
     insBm.run('代码与文档', 'Kubernetes Docs', 'https://kubernetes.io/docs/', 'K8s 官方参考文档', 4, now);
+  }
+
+  const monCount = db.prepare('SELECT COUNT(*) AS c FROM monitors').get().c;
+  if (monCount === 0) {
+    const now = localISO();
+    const insMon = db.prepare('INSERT INTO monitors (name, url, enabled, created_at) VALUES (?, ?, 1, ?)');
+    insMon.run('AURA NODE 本站健康', 'http://127.0.0.1:3000/api/health', now);
+    insMon.run('Prometheus 服务', 'http://host.docker.internal:9090/-/healthy', now);
+    insMon.run('Grafana 看板', 'http://host.docker.internal:3001/api/health', now);
+    insMon.run('容器监控 (8081)', 'http://host.docker.internal:8081/healthz', now);
+  }
+
+  const hostCount = db.prepare('SELECT COUNT(*) AS c FROM hosts').get().c;
+  if (hostCount === 0) {
+    db.prepare('INSERT INTO hosts (name, ip, port, username, role, expire_at, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(
+      '本地 Ubuntu 虚拟机', '10.0.0.112', 22, 'root', '主节点 · Docker · 监控栈', '永久', '部署目录 /opt/aura-node-server', localISO()
+    );
   }
 
   dbInstance = db;

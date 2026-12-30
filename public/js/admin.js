@@ -132,6 +132,7 @@
     { id: 'overview', label: '📊 概览' },
     { id: 'stats', label: '📈 统计大屏' },
     { id: 'containers', label: '🐳 容器管理' },
+    { id: 'uptime', label: '📡 拨测/资产' },
     { id: 'posts', label: '📝 文章' },
     { id: 'taxonomy', label: '🗂 分类/专栏' },
     { id: 'comments', label: '💬 评论/友链' },
@@ -225,6 +226,7 @@
       if (tab === 'overview') await renderOverview(body);
       else if (tab === 'stats') await renderStats(body);
       else if (tab === 'containers') await renderContainers(body);
+      else if (tab === 'uptime') await renderUptimeAndHosts(body);
       else if (tab === 'posts') await renderPosts(body);
       else if (tab === 'taxonomy') await renderTaxonomy(body);
       else if (tab === 'comments') await renderCommentsAndLinks(body);
@@ -416,14 +418,32 @@
   }
 
   async function renderContainers(el) {
-    const [data, imgData] = await Promise.all([
+    const [data, imgData, volData, netData] = await Promise.all([
       api('/api/admin/containers'),
       api('/api/admin/images').catch(() => ({ images: [] })),
+      api('/api/admin/volumes').catch(() => ({ volumes: [] })),
+      api('/api/admin/networks').catch(() => ({ networks: [] })),
     ]);
     const list = data.containers || [];
     const images = imgData.images || [];
+    const volumes = volData.volumes || [];
+    const networks = netData.networks || [];
     const running = list.filter((c) => c.state === 'running').length;
+    const topCpu = [...list].sort((a, b) => (b.cpuPct || 0) - (a.cpuPct || 0)).slice(0, 4);
+    const topMem = [...list].sort((a, b) => (b.memBytes || 0) - (a.memBytes || 0)).slice(0, 4);
+    const maxCpu = Math.max(1, ...topCpu.map((x) => x.cpuPct || 0));
+    const maxMem = Math.max(1, ...topMem.map((x) => x.memBytes || 0));
     el.innerHTML = `
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px;margin-bottom:14px;">
+        <div class="card" style="padding:12px 14px;">
+          <h4 style="margin:0 0 8px;">🔥 Top CPU 容器</h4>
+          ${topCpu.map((x) => `<div style="margin-bottom:6px;font-size:12px;"><div style="display:flex;justify-content:space-between;"><span>${esc(x.name)}</span><span>${Number(x.cpuPct || 0).toFixed(2)}%</span></div><div style="height:6px;background:rgba(148,163,184,.2);border-radius:3px;overflow:hidden;"><div style="height:100%;width:${Math.min(100, Math.round(((x.cpuPct || 0) / maxCpu) * 100))}%;background:#f59e0b;"></div></div></div>`).join('')}
+        </div>
+        <div class="card" style="padding:12px 14px;">
+          <h4 style="margin:0 0 8px;">🧠 Top 内存容器</h4>
+          ${topMem.map((x) => `<div style="margin-bottom:6px;font-size:12px;"><div style="display:flex;justify-content:space-between;"><span>${esc(x.name)}</span><span>${fmtBytes(x.memBytes || 0)}</span></div><div style="height:6px;background:rgba(148,163,184,.2);border-radius:3px;overflow:hidden;"><div style="height:100%;width:${Math.min(100, Math.round(((x.memBytes || 0) / maxMem) * 100))}%;background:#7680f9;"></div></div></div>`).join('')}
+        </div>
+      </div>
       <div class="card" style="padding:14px;margin-bottom:14px;">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
           <div>
@@ -487,9 +507,29 @@
             </tbody>
           </table>
         </div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px;margin-top:14px;">
+        <div class="card" style="padding:14px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+            <h4 style="margin:0;">🗄 卷 Volumes（${volumes.length}）</h4>
+            <button type="button" class="btn small" id="btn-vol-prune" style="color:#f59e0b;">清理无用卷</button>
+          </div>
+          ${volumes.map((v) => `<div class="small" style="padding:4px 0;border-bottom:1px solid rgba(148,163,184,.1);word-break:break-all;"><strong>${esc(v.name)}</strong> <span class="muted">(${esc(v.driver)})</span></div>`).join('') || '<p class="muted small">暂无卷</p>'}
+        </div>
+        <div class="card" style="padding:14px;">
+          <h4 style="margin:0 0 8px;">🕸 网络 Networks（${networks.length}）</h4>
+          ${networks.map((n) => `<div class="small" style="display:flex;justify-content:space-between;padding:4px 0;border-bottom:1px solid rgba(148,163,184,.1);"><span><strong>${esc(n.name)}</strong> <span class="muted">(${esc(n.driver)})</span></span><span class="mono muted">${esc(n.subnet)}</span></div>`).join('') || '<p class="muted small">暂无网络</p>'}
+        </div>
       </div>`;
 
     document.getElementById('btn-ct-refresh').onclick = () => switchTab('containers');
+    document.getElementById('btn-vol-prune').onclick = async () => {
+      if (!confirm('确认清理所有未被容器挂载的无用卷？')) return;
+      try {
+        const r = await api('/api/admin/volumes/prune', { method: 'POST', body: JSON.stringify({ confirmed: true }) });
+        toast(`已清理 ${r.deletedCount} 个无用卷，释放 ${fmtBytes(r.spaceReclaimed)}`, 'ok');
+        switchTab('containers');
+      } catch (err) { toast(err.message, 'err'); }
+    };
 
     // 搜索与状态筛选
     const applyFilter = () => {
@@ -651,6 +691,81 @@
         fetchLogs();
       };
     });
+  }
+
+  async function renderUptimeAndHosts(el) {
+    const [{ monitors }, { hosts }] = await Promise.all([
+      api('/api/admin/monitors'),
+      api('/api/admin/hosts'),
+    ]);
+    el.innerHTML = `
+      <div class="card" style="padding:14px;margin-bottom:14px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+          <h3 style="margin:0;">📡 服务拨测与健康监测</h3>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <a class="btn small" href="/api/admin/export/bundle">导出整站迁移包 JSON</a>
+            <button type="button" class="btn btn-primary small" id="btn-mon-checkall">立即拨测全部</button>
+          </div>
+        </div>
+        <form id="mon-add-form" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+          <input name="name" placeholder="名称 *" style="width:160px;" required />
+          <input name="url" placeholder="http(s)://..." style="flex:1;min-width:220px;" required />
+          <button class="btn small">添加监控目标</button>
+        </form>
+        <div style="display:grid;gap:8px;">
+          ${(monitors || []).map((m) => `
+            <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 10px;border:1px solid rgba(148,163,184,.18);border-radius:8px;gap:8px;flex-wrap:wrap;font-size:13px;">
+              <div>
+                ${m.last_up === 1 ? '🟢' : m.last_up === 0 ? '🔴' : '⚪'} <strong>${esc(m.name)}</strong>
+                <span class="muted small mono">${esc(m.url)}</span>
+                <div class="muted small">${m.last_checked_at ? `状态 ${m.last_status} · 延迟 ${m.last_latency_ms}ms · ${esc(String(m.last_checked_at).slice(11, 19))}` : '尚未拨测'}</div>
+              </div>
+              <button class="btn small" data-del-mon="${m.id}" style="color:#ef4444;">删</button>
+            </div>`).join('')}
+        </div>
+      </div>
+      <div class="card" style="padding:14px;">
+        <h3 style="margin:0 0 10px;">🖥️ SSH 主机资产清单（不存明文密码）</h3>
+        <form id="host-add-form" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;margin-bottom:12px;">
+          <input name="name" placeholder="主机名 *" required />
+          <input name="ip" placeholder="IP / 域名 *" required />
+          <input name="port" type="number" value="22" placeholder="端口" />
+          <input name="username" value="root" placeholder="用户" />
+          <input name="role" placeholder="用途" />
+          <input name="expire_at" placeholder="到期时间" />
+          <button class="btn btn-primary small">添加主机</button>
+        </form>
+        <div style="overflow-x:auto;">
+          <table style="width:100%;border-collapse:collapse;font-size:13px;">
+            <thead><tr style="text-align:left;border-bottom:1px solid rgba(148,163,184,.25);"><th>主机</th><th>地址</th><th>用途</th><th>到期</th><th>操作</th></tr></thead>
+            <tbody>
+              ${(hosts || []).map((h) => {
+                const sshCmd = `ssh -p ${h.port} ${h.username}@${h.ip}`;
+                return `<tr style="border-bottom:1px solid rgba(148,163,184,.12);"><td style="padding:6px 4px;"><strong>${esc(h.name)}</strong></td><td class="mono">${esc(h.username)}@${esc(h.ip)}:${h.port}</td><td>${esc(h.role || '-')}</td><td class="muted small">${esc(h.expire_at || '-')}</td><td style="white-space:nowrap;"><button class="btn small" data-copy-ssh="${esc(sshCmd)}">复制 SSH</button> <button class="btn small" data-del-host="${h.id}" style="color:#ef4444;">删</button></td></tr>`;
+              }).join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>`;
+    document.getElementById('btn-mon-checkall').onclick = async () => {
+      const r = await api('/api/admin/monitors/check-all', { method: 'POST' });
+      const okCount = (r.results || []).filter((x) => x.up).length;
+      toast(`拨测完成：${okCount} / ${r.results.length} 在线`, okCount === r.results.length ? 'ok' : 'err');
+      switchTab('uptime');
+    };
+    document.getElementById('mon-add-form').onsubmit = async (e) => {
+      e.preventDefault();
+      await api('/api/admin/monitors', { method: 'POST', body: JSON.stringify(Object.fromEntries(new FormData(e.target).entries())) });
+      switchTab('uptime');
+    };
+    el.querySelectorAll('[data-del-mon]').forEach((b) => (b.onclick = async () => { await api(`/api/admin/monitors/${b.dataset.delMon}`, { method: 'DELETE' }); switchTab('uptime'); }));
+    document.getElementById('host-add-form').onsubmit = async (e) => {
+      e.preventDefault();
+      await api('/api/admin/hosts', { method: 'POST', body: JSON.stringify(Object.fromEntries(new FormData(e.target).entries())) });
+      switchTab('uptime');
+    };
+    el.querySelectorAll('[data-copy-ssh]').forEach((b) => (b.onclick = () => window.auraCopy(b.dataset.copySsh, '已复制 SSH 命令 ✓')));
+    el.querySelectorAll('[data-del-host]').forEach((b) => (b.onclick = async () => { await api(`/api/admin/hosts/${b.dataset.delHost}`, { method: 'DELETE' }); switchTab('uptime'); }));
   }
 
   async function renderPosts(el) {

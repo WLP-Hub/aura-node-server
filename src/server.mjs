@@ -1215,6 +1215,128 @@ async function handleRequest(req, res) {
         }
         return finishLog();
       }
+      // 卷（Volumes）与网络（Networks）代理
+      if (method === 'GET' && pathname === '/api/admin/volumes') {
+        try {
+          const r = await fetch(`${containerBase()}/api/volumes`, { headers: { Authorization: `Bearer ${containerToken()}` }, signal: AbortSignal.timeout(8000) });
+          bytesSent = sendJson(res, r.ok ? 200 : r.status, await r.json());
+        } catch (err) { bytesSent = sendJson(res, 502, { error: err.message }); }
+        return finishLog();
+      }
+      if (method === 'POST' && pathname === '/api/admin/volumes/prune') {
+        const body = await readJsonBody(req);
+        if (body.confirmed !== true) return sendJson(res, 400, { error: '清理无用卷需要二次确认' });
+        try {
+          const r = await fetch(`${containerBase()}/api/volumes/prune`, { method: 'POST', headers: { Authorization: `Bearer ${containerToken()}` }, signal: AbortSignal.timeout(15000) });
+          const data = await r.json();
+          recordAuditLog({ operator: user.username, module: 'volumes', action: 'prune', detail: data, ip });
+          bytesSent = sendJson(res, r.ok ? 200 : r.status, data);
+        } catch (err) { bytesSent = sendJson(res, 502, { error: err.message }); }
+        return finishLog();
+      }
+      if (method === 'GET' && pathname === '/api/admin/networks') {
+        try {
+          const r = await fetch(`${containerBase()}/api/networks`, { headers: { Authorization: `Bearer ${containerToken()}` }, signal: AbortSignal.timeout(8000) });
+          bytesSent = sendJson(res, r.ok ? 200 : r.status, await r.json());
+        } catch (err) { bytesSent = sendJson(res, 502, { error: err.message }); }
+        return finishLog();
+      }
+
+      // 服务拨测（迷你 Uptime Kuma）
+      if (pathname === '/api/admin/monitors') {
+        if (method === 'GET') {
+          bytesSent = sendJson(res, 200, { monitors: db.prepare('SELECT * FROM monitors ORDER BY id ASC').all() });
+          return finishLog();
+        }
+        if (method === 'POST') {
+          const body = await readJsonBody(req);
+          const name = String(body.name || '').trim();
+          const url = safeUrl(String(body.url || '').trim());
+          if (!name || url === '#') return sendJson(res, 400, { error: '名称和合法 URL 不能为空' });
+          db.prepare('INSERT INTO monitors (name, url, enabled, created_at) VALUES (?, ?, 1, ?)').run(name, url, localISO());
+          bytesSent = sendJson(res, 201, { ok: true });
+          return finishLog();
+        }
+      }
+      if (method === 'POST' && pathname === '/api/admin/monitors/check-all') {
+        const list = db.prepare('SELECT * FROM monitors WHERE enabled = 1').all();
+        const now = localISO();
+        const results = [];
+        for (const m of list) {
+          const t0 = Date.now();
+          let up = 0, status = 0;
+          try {
+            const r = await fetch(m.url, { signal: AbortSignal.timeout(4000) });
+            status = r.status;
+            up = r.ok || r.status < 500 ? 1 : 0;
+          } catch { up = 0; status = 0; }
+          const lat = Date.now() - t0;
+          db.prepare('UPDATE monitors SET last_up=?, last_status=?, last_latency_ms=?, last_checked_at=? WHERE id=?').run(up, status, lat, now, m.id);
+          results.push({ id: m.id, name: m.name, up: Boolean(up), status, latencyMs: lat });
+        }
+        bytesSent = sendJson(res, 200, { ok: true, results });
+        return finishLog();
+      }
+      const monDel = pathname.match(/^\/api\/admin\/monitors\/(\d+)$/);
+      if (method === 'DELETE' && monDel) {
+        db.prepare('DELETE FROM monitors WHERE id = ?').run(Number(monDel[1]));
+        bytesSent = sendJson(res, 200, { ok: true });
+        return finishLog();
+      }
+
+      // SSH 主机资产管理（轻量 CMDB，不存储明文密码）
+      if (pathname === '/api/admin/hosts') {
+        if (method === 'GET') {
+          bytesSent = sendJson(res, 200, { hosts: db.prepare('SELECT * FROM hosts ORDER BY id ASC').all() });
+          return finishLog();
+        }
+        if (method === 'POST') {
+          const body = await readJsonBody(req);
+          const name = String(body.name || '').trim();
+          const hostIp = String(body.ip || '').trim();
+          if (!name || !hostIp) return sendJson(res, 400, { error: '名称和 IP 不能为空' });
+          db.prepare('INSERT INTO hosts (name, ip, port, username, role, expire_at, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(
+            name, hostIp, Math.max(1, Math.min(65535, Number(body.port) || 22)),
+            String(body.username || 'root').trim(), String(body.role || ''), String(body.expire_at || ''), String(body.note || ''), localISO()
+          );
+          bytesSent = sendJson(res, 201, { ok: true });
+          return finishLog();
+        }
+      }
+      const hostDel = pathname.match(/^\/api\/admin\/hosts\/(\d+)$/);
+      if (method === 'DELETE' && hostDel) {
+        db.prepare('DELETE FROM hosts WHERE id = ?').run(Number(hostDel[1]));
+        bytesSent = sendJson(res, 200, { ok: true });
+        return finishLog();
+      }
+
+      // 全站迁移包一键导出（脱敏，不含密钥和密码哈希）
+      if (method === 'GET' && pathname === '/api/admin/export/bundle') {
+        const bundle = {
+          version: '2.1.0',
+          exportedAt: localISO(),
+          settings: getSettingsList(true),
+          categories: db.prepare('SELECT * FROM categories').all(),
+          series: db.prepare('SELECT * FROM series').all(),
+          tags: db.prepare('SELECT * FROM tags').all(),
+          posts: db.prepare('SELECT id,slug,title,summary,content_md,cover_url,category_id,series_id,series_order,status,is_pinned,publish_at,views,likes,favorites,created_at,updated_at FROM posts').all(),
+          links: db.prepare('SELECT * FROM links').all(),
+          projects: db.prepare('SELECT * FROM projects').all(),
+          custom_pages: db.prepare('SELECT * FROM custom_pages').all(),
+          short_links: db.prepare('SELECT * FROM short_links').all(),
+          bookmarks: db.prepare('SELECT * FROM bookmarks').all(),
+          guestbook: db.prepare('SELECT * FROM guestbook').all(),
+          alert_rules: db.prepare('SELECT * FROM alert_rules').all(),
+          monitors: db.prepare('SELECT * FROM monitors').all(),
+          hosts: db.prepare('SELECT * FROM hosts').all(),
+        };
+        recordAuditLog({ operator: user.username, module: 'backup', action: 'export_bundle', ip });
+        bytesSent = sendText(res, 200, JSON.stringify(bundle, null, 2), 'application/json; charset=utf-8', {
+          'Content-Disposition': `attachment; filename="aura-migration-bundle-${localDateKey()}.json"`,
+        });
+        return finishLog();
+      }
+
       const cActMatch = pathname.match(/^\/api\/admin\/containers\/([a-zA-Z0-9._-]+)\/(start|stop|restart)$/);
       if (method === 'POST' && cActMatch) {
         const body = await readJsonBody(req);
