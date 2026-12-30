@@ -823,7 +823,7 @@ export function renderToolsPage({ settings }) {
     settings,
     activeNav: '/tools/',
     bodyHtml,
-    extraScript: '<script src="/js/tools.js?v=20261230e"></script>',
+    extraScript: '<script src="/js/tools.js?v=20261230v27"></script>',
   });
 }
 
@@ -1056,7 +1056,7 @@ export function renderAdminPage({ settings }) {
     settings,
     activeNav: '/admin/',
     bodyHtml,
-    extraScript: '<script src="/js/admin.js?v=20261230sidebar"></script>',
+    extraScript: '<script src="/js/admin.js?v=20261230split"></script>',
   });
 }
 

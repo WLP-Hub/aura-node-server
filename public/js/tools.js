@@ -52,11 +52,14 @@
   }
 
   const TOOLS = [
+    { id: 'deploy-config', cat: '脚本与编排', label: '全站部署配置生成' },
     { id: 'linux-init', cat: '脚本与编排', label: 'Linux 初始化脚本' },
     { id: 'systemd', cat: '脚本与编排', label: 'systemd 服务' },
     { id: 'docker-gen', cat: '脚本与编排', label: 'Docker / Compose' },
     { id: 'k8s-gen', cat: '脚本与编排', label: 'Kubernetes YAML' },
+    { id: 'k8s-cmd', cat: '脚本与编排', label: 'kubectl 排障命令' },
     { id: 'dockerfile-gen', cat: '脚本与编排', label: 'Dockerfile 生成' },
+    { id: 'firewall-gen', cat: '脚本与编排', label: '防火墙规则生成' },
     { id: 'ssl-gen', cat: '脚本与编排', label: 'SSL / Certbot 续期' },
     { id: 'ssh-gen', cat: '脚本与编排', label: 'SSH Config 生成' },
     { id: 'backup-sh', cat: '监控与网关', label: '备份与清理脚本' },
@@ -862,6 +865,96 @@ Host ${a}
       document.getElementById('rx-txt').addEventListener('input', run);
       el.querySelectorAll('[data-rx]').forEach((b) => (b.onclick = () => { document.getElementById('rx-pat').value = b.dataset.rx; run(); }));
       run();
+    } else if (id === 'deploy-config') {
+      el.innerHTML = `
+        <h2 style="margin:0 0 6px;">🚀 全站部署配置生成器（Nginx / Caddy / systemd）</h2>
+        <p class="muted small" style="margin:0 0 10px;">原后台「部署配置生成」已迁入工具箱，纯本地生成零风险。</p>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;margin-bottom:10px;">
+          <input id="dc-domain" value="blog.example.com" placeholder="域名" />
+          <input id="dc-port" value="3000" type="number" placeholder="服务端口" />
+          <input id="dc-dir" value="/opt/aura-node-server" placeholder="部署目录" />
+          <select id="dc-type">
+            <option value="nginx">Nginx 反向代理</option>
+            <option value="caddy">Caddy 自动 HTTPS</option>
+            <option value="systemd">systemd 守护进程</option>
+          </select>
+        </div>
+        <div class="code-viewer"><div class="code-viewer-head"><span id="dc-label">nginx.conf</span><button type="button" class="btn small" id="dc-copy">复制配置</button></div><pre id="dc-out" class="mono"></pre></div>`;
+      const gen = () => {
+        const domain = document.getElementById('dc-domain').value.trim() || 'example.com';
+        const port = document.getElementById('dc-port').value.trim() || '3000';
+        const dir = document.getElementById('dc-dir').value.trim() || '/opt/aura-node-server';
+        const kind = document.getElementById('dc-type').value;
+        let out = '';
+        if (kind === 'nginx') {
+          document.getElementById('dc-label').textContent = `${domain}.conf`;
+          out = `server {\n  listen 80;\n  server_name ${domain};\n  client_max_body_size 15m;\n  location / {\n    proxy_pass http://127.0.0.1:${port};\n    proxy_http_version 1.1;\n    proxy_set_header Host $host;\n    proxy_set_header X-Real-IP $remote_addr;\n    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n    proxy_set_header X-Forwarded-Proto $scheme;\n  }\n}`;
+        } else if (kind === 'caddy') {
+          document.getElementById('dc-label').textContent = 'Caddyfile';
+          out = `${domain} {\n  encode gzip zstd\n  reverse_proxy 127.0.0.1:${port}\n}`;
+        } else {
+          document.getElementById('dc-label').textContent = 'aura-node.service';
+          out = `[Unit]\nDescription=AURA NODE Server\nAfter=network.target\n\n[Service]\nType=simple\nWorkingDirectory=${dir}\nExecStart=/usr/bin/node src/server.mjs\nRestart=always\nRestartSec=5\nEnvironment=PORT=${port}\n\n[Install]\nWantedBy=multi-user.target`;
+        }
+        document.getElementById('dc-out').textContent = out;
+      };
+      ['dc-domain', 'dc-port', 'dc-dir', 'dc-type'].forEach((k) => document.getElementById(k).addEventListener('input', gen));
+      document.getElementById('dc-copy').onclick = () => window.auraCopy(document.getElementById('dc-out').textContent, '已复制部署配置 ✓');
+      gen();
+    } else if (id === 'k8s-cmd') {
+      el.innerHTML = `
+        <h2 style="margin:0 0 6px;">☸️ kubectl 排障命令生成器</h2>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin-bottom:10px;">
+          <input id="kc-ns" value="default" placeholder="命名空间" />
+          <input id="kc-res" value="my-pod" placeholder="Pod/Deploy 名称" />
+          <select id="kc-act">
+            <option value="logs">实时查看日志 (tail 100)</option>
+            <option value="prevlogs">查看上一次崩溃日志</option>
+            <option value="desc">Describe 详细事件</option>
+            <option value="exec">进入容器 Shell</option>
+            <option value="restart">滚动重启 Deployment</option>
+            <option value="events">按时间查看命名空间事件</option>
+          </select>
+        </div>
+        <div class="code-viewer"><div class="code-viewer-head"><span>kubectl command</span><button type="button" class="btn small" id="kc-copy">复制命令</button></div><pre id="kc-out" class="mono"></pre></div>`;
+      const gen = () => {
+        const ns = document.getElementById('kc-ns').value.trim() || 'default';
+        const res = document.getElementById('kc-res').value.trim() || 'my-pod';
+        const act = document.getElementById('kc-act').value;
+        const map = {
+          logs: `kubectl -n ${ns} logs -f --tail=100 ${res}`,
+          prevlogs: `kubectl -n ${ns} logs --previous --tail=100 ${res}`,
+          desc: `kubectl -n ${ns} describe pod ${res}`,
+          exec: `kubectl -n ${ns} exec -it ${res} -- /bin/sh`,
+          restart: `kubectl -n ${ns} rollout restart deployment/${res}`,
+          events: `kubectl -n ${ns} get events --sort-by=.lastTimestamp | tail -n 30`,
+        };
+        document.getElementById('kc-out').textContent = map[act] || '';
+      };
+      ['kc-ns', 'kc-res', 'kc-act'].forEach((k) => document.getElementById(k).addEventListener('input', gen));
+      document.getElementById('kc-copy').onclick = () => window.auraCopy(document.getElementById('kc-out').textContent, '已复制 kubectl 命令 ✓');
+      gen();
+    } else if (id === 'firewall-gen') {
+      el.innerHTML = `
+        <h2 style="margin:0 0 6px;">🔥 UFW / firewalld 防火墙规则生成</h2>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin-bottom:10px;">
+          <input id="fw-ports" value="22,80,443,3000" placeholder="放行端口（逗号分隔）" />
+          <input id="fw-ip" value="" placeholder="限定来源 IP（留空任意）" />
+          <select id="fw-tool"><option value="ufw">Ubuntu UFW</option><option value="firewalld">RHEL/CentOS firewalld</option></select>
+        </div>
+        <div class="code-viewer"><div class="code-viewer-head"><span>防火墙命令</span><button type="button" class="btn small" id="fw-copy">复制命令</button></div><pre id="fw-out" class="mono"></pre></div>`;
+      const gen = () => {
+        const ports = document.getElementById('fw-ports').value.split(',').map((s) => s.trim()).filter(Boolean);
+        const src = document.getElementById('fw-ip').value.trim();
+        const tool = document.getElementById('fw-tool').value;
+        const lines = tool === 'ufw'
+          ? ports.map((p) => src ? `ufw allow from ${src} to any port ${p} proto tcp` : `ufw allow ${p}/tcp`).concat(['ufw reload', 'ufw status numbered'])
+          : ports.map((p) => `firewall-cmd --permanent --add-port=${p}/tcp`).concat(['firewall-cmd --reload', 'firewall-cmd --list-all']);
+        document.getElementById('fw-out').textContent = lines.join('\n');
+      };
+      ['fw-ports', 'fw-ip', 'fw-tool'].forEach((k) => document.getElementById(k).addEventListener('input', gen));
+      document.getElementById('fw-copy').onclick = () => window.auraCopy(document.getElementById('fw-out').textContent, '已复制防火墙命令 ✓');
+      gen();
     }
   }
 

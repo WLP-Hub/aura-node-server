@@ -128,14 +128,14 @@
     });
   }
 
-  // 7 大合并重组左侧分组导航
+  // 7 大合并重组左侧分组导航（V2.9/V3.0 功能已拆解归位到各自最自然的分组，部署配置已迁入工具箱）
   const NAV_GROUPS = [
-    { id: 'dashboard', label: '概览与大屏', icon: '📊', items: [['overview', '概览与监控'], ['stats', '统计大屏'], ['grafana', 'Grafana 监控大屏']] },
+    { id: 'dashboard', label: '概览与大屏', icon: '📊', items: [['overview', '概览与监控'], ['stats', '业务统计'], ['grafana', 'Grafana 监控大屏']] },
     { id: 'content', label: '内容创作', icon: '📝', items: [['posts', '文章管理'], ['taxonomy', '分类与专栏'], ['comments', '评论与友链'], ['uploads', '媒体库'], ['projects', '关于与项目'], ['cms', '单页/短链/书签']] },
-    { id: 'infra', label: '堡垒与容器', icon: '🏰', items: [['bastion', '堡垒机 (WebSSH)'], ['containers', 'Docker 容器']] },
-    { id: 'observe', label: '拨测与日志', icon: '📡', items: [['uptime', '服务拨测'], ['logs', '访问/审计/告警']] },
+    { id: 'infra', label: '堡垒与容器', icon: '🏰', items: [['bastion', '堡垒机 (WebSSH)'], ['containers', 'Docker 容器'], ['cron', 'Cron 定时任务'], ['compose', 'Compose 模板库']] },
+    { id: 'observe', label: '拨测与日志', icon: '📡', items: [['uptime', '服务拨测'], ['logs', '访问/审计/告警'], ['ssl', 'SSL 证书监控'], ['silence', '告警静默窗口']] },
     { id: 'ai', label: 'AI 智能中心', icon: '🤖', items: [['ai', 'AIOps 终端与日报']] },
-    { id: 'secbackup', label: '安全与备份', icon: '🛡', items: [['audit', '安全/死链/SEO'], ['backups', '备份/恢复/S3'], ['deploygen', '部署配置生成']] },
+    { id: 'secbackup', label: '安全与备份', icon: '🛡', items: [['audit', '安全/死链/SEO'], ['backups', '备份/恢复/S3'], ['apikeys', 'API Keys 与会话'], ['rbac', 'RBAC 与邀请码']] },
     { id: 'settings', label: '系统设置', icon: '⚙️', items: [['settings', '全站可视化设置']] },
   ];
 
@@ -293,6 +293,12 @@
       else if (tab === 'audit') await renderAudit(body);
       else if (tab === 'deploygen') await renderDeployGen(body);
       else if (tab === 'backups') await renderBackups(body);
+      else if (tab === 'cron') await renderCronJobsPage(body);
+      else if (tab === 'compose') await renderComposeTemplatesPage(body);
+      else if (tab === 'ssl') await renderSslMonitorPage(body);
+      else if (tab === 'silence') await renderAlertSilencesPage(body);
+      else if (tab === 'apikeys') await renderApiKeysSessionsPage(body);
+      else if (tab === 'rbac') await renderRbacInvitePage(body);
       else if (tab === 'settings') await renderSettings(body);
     } catch (err) {
       body.innerHTML = `<div style="color:#ef4444;padding:16px;">加载失败：${esc(err.message)}</div>`;
@@ -333,6 +339,217 @@
     } catch (err) {
       document.getElementById('aim-out').innerHTML = `<p style="color:var(--danger);">AI 分析失败：${esc(err.message)}</p>`;
     }
+  }
+
+  // === 拆解归位后的独立管理页面 ===
+  async function renderCronJobsPage(el) {
+    const { jobs } = await api('/api/admin/cron-jobs');
+    el.innerHTML = `
+      <div class="card" style="padding:16px;">
+        <h3 style="margin:0 0 10px;">⏱ 可视化 Cron 定时任务中心（${(jobs || []).length}）</h3>
+        <form id="pg-cron-form" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;">
+          <input name="name" placeholder="任务名称（如 每日备份）" required style="min-width:180px;flex:1;" />
+          <input name="schedule" placeholder="daily:03:00 或 every:3600" value="daily:03:00" style="width:170px;" />
+          <select name="action_type" style="width:auto;">
+            <option value="backup_db">备份数据库</option>
+            <option value="prune_logs">清理过期日志</option>
+            <option value="prune_images">清理悬空镜像</option>
+            <option value="get_system_status">系统巡检</option>
+            <option value="test_webhook">测试推送</option>
+          </select>
+          <button class="btn btn-primary small">添加任务</button>
+        </form>
+        <div style="overflow-x:auto;">
+          <table style="width:100%;border-collapse:collapse;font-size:13px;">
+            <thead><tr style="border-bottom:1px solid var(--border);text-align:left;"><th>任务名称</th><th>周期表达式</th><th>动作</th><th>上次结果</th><th style="text-align:center;">操作</th></tr></thead>
+            <tbody>
+              ${(jobs || []).map((j) => `<tr style="border-bottom:1px solid rgba(148,163,184,.12);">
+                <td><strong>${esc(j.name)}</strong></td>
+                <td class="mono">${esc(j.schedule)}</td>
+                <td><code>${esc(j.action_type)}</code></td>
+                <td class="small">${j.last_status ? `${esc(j.last_status)} (${j.last_duration_ms || 0}ms)` : '未执行'}</td>
+                <td style="text-align:center;"><div style="display:flex;gap:6px;justify-content:center;">
+                  <button class="btn small" data-cron-run="${j.id}">立即运行</button>
+                  <button class="btn small" data-cron-del="${j.id}" style="color:#ef4444;">删除</button>
+                </div></td>
+              </tr>`).join('') || '<tr><td colspan="5" class="muted" style="text-align:center;padding:14px;">暂无定时任务</td></tr>'}
+            </tbody>
+          </table>
+        </div>
+      </div>`;
+    document.getElementById('pg-cron-form').onsubmit = async (e) => {
+      e.preventDefault();
+      await api('/api/admin/cron-jobs', { method: 'POST', body: JSON.stringify(Object.fromEntries(new FormData(e.target).entries())) });
+      toast('定时任务已添加 ✓', 'ok');
+      renderCronJobsPage(el);
+    };
+    el.querySelectorAll('[data-cron-run]').forEach((b) => { b.onclick = async () => { const r = await api(`/api/admin/cron-jobs/${b.dataset.cronRun}/run`, { method: 'POST' }); toast(`执行成功（${r.durationMs}ms）`, 'ok'); renderCronJobsPage(el); }; });
+    el.querySelectorAll('[data-cron-del]').forEach((b) => { b.onclick = async () => { await api(`/api/admin/cron-jobs/${b.dataset.cronDel}`, { method: 'DELETE' }); renderCronJobsPage(el); }; });
+  }
+
+  async function renderComposeTemplatesPage(el) {
+    const { templates } = await api('/api/admin/compose-templates');
+    el.innerHTML = `
+      <div class="card" style="padding:16px;">
+        <h3 style="margin:0 0 12px;">🐳 Docker Compose 常用模板库</h3>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px;">
+          ${(templates || []).map((t) => `
+            <div class="card" style="padding:14px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+                <strong>${esc(t.name)}</strong>
+                <button type="button" class="btn small btn-primary" data-copy-ctpl="${esc(t.id)}">复制 YAML</button>
+              </div>
+              <div class="muted small" style="margin-bottom:8px;">${esc(t.desc)}</div>
+              <pre class="mono" style="margin:0;padding:10px;border-radius:10px;background:#0f172a;color:#e2e8f0;font-size:12px;overflow-x:auto;">${esc(t.yaml)}</pre>
+            </div>`).join('')}
+        </div>
+      </div>`;
+    el.querySelectorAll('[data-copy-ctpl]').forEach((b) => {
+      b.onclick = () => {
+        const hit = (templates || []).find((x) => x.id === b.dataset.copyCtpl);
+        if (hit) window.auraCopy(hit.yaml, `已复制 ${hit.name} Compose 模板 ✓`);
+      };
+    });
+  }
+
+  async function renderSslMonitorPage(el) {
+    const { domains } = await api('/api/admin/ssl/domains');
+    el.innerHTML = `
+      <div class="card" style="padding:16px;">
+        <h3 style="margin:0 0 10px;">🔐 SSL 证书到期监控（${(domains || []).length}）</h3>
+        <form id="pg-ssl-form" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;">
+          <input name="host" placeholder="输入域名，例如 github.com" required style="min-width:220px;flex:1;" />
+          <input name="port" type="number" value="443" style="width:90px;" />
+          <button class="btn btn-primary small">检测并添加</button>
+        </form>
+        <div style="overflow-x:auto;">
+          <table style="width:100%;border-collapse:collapse;font-size:13px;">
+            <thead><tr style="border-bottom:1px solid var(--border);text-align:left;"><th>域名</th><th>端口</th><th>剩余天数</th><th>最近检测</th><th style="text-align:center;">操作</th></tr></thead>
+            <tbody>
+              ${(domains || []).map((d) => `<tr style="border-bottom:1px solid rgba(148,163,184,.12);">
+                <td><strong>${esc(d.host)}</strong></td>
+                <td class="mono">${d.port || 443}</td>
+                <td><span class="badge small" style="${(d.last_days_left ?? 99) < 30 ? 'background:rgba(239,68,68,.15);color:#ef4444;' : 'background:rgba(16,185,129,.15);color:#10b981;'}">${d.last_days_left ?? '-'} 天</span></td>
+                <td class="muted small">${esc(String(d.last_checked_at || '').slice(0, 16).replace('T', ' '))}</td>
+                <td style="text-align:center;"><button class="btn small" data-ssl-del="${d.id}" style="color:#ef4444;">删除</button></td>
+              </tr>`).join('') || '<tr><td colspan="5" class="muted" style="text-align:center;padding:14px;">暂无监测域名</td></tr>'}
+            </tbody>
+          </table>
+        </div>
+      </div>`;
+    document.getElementById('pg-ssl-form').onsubmit = async (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const r = await api('/api/admin/ssl/domains', { method: 'POST', body: JSON.stringify({ host: fd.get('host'), port: Number(fd.get('port')) || 443 }) });
+      toast(r.cert?.ok ? `${r.cert.host} 证书剩余 ${r.cert.daysLeft} 天` : `检测失败：${r.cert?.error}`, r.cert?.ok ? 'ok' : 'err');
+      renderSslMonitorPage(el);
+    };
+    el.querySelectorAll('[data-ssl-del]').forEach((b) => { b.onclick = async () => { await api(`/api/admin/ssl/domains/${b.dataset.sslDel}`, { method: 'DELETE' }); renderSslMonitorPage(el); }; });
+  }
+
+  async function renderAlertSilencesPage(el) {
+    const { silences } = await api('/api/admin/alert-silences');
+    el.innerHTML = `
+      <div class="card" style="padding:16px;">
+        <h3 style="margin:0 0 10px;">🔕 告警维护静默窗口（${(silences || []).length}）</h3>
+        <form id="pg-sil-form" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;">
+          <input name="name" placeholder="维护说明（如 发版升级）" required style="min-width:200px;flex:1;" />
+          <input name="minutes" type="number" min="5" value="60" style="width:110px;" title="静默时长（分钟）" />
+          <button class="btn btn-primary small">开启静默</button>
+        </form>
+        ${(silences || []).map((s) => `<div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid rgba(148,163,184,.12);">
+          <span><strong>${esc(s.name)}</strong> <span class="muted small">至 ${esc(String(s.ends_at).slice(0, 16).replace('T', ' '))}</span></span>
+          <button class="btn small" data-sil-del="${s.id}" style="color:#ef4444;">取消静默</button>
+        </div>`).join('') || '<p class="muted small">当前无生效静默窗口，所有告警正常推送。</p>'}
+      </div>`;
+    document.getElementById('pg-sil-form').onsubmit = async (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      await api('/api/admin/alert-silences', { method: 'POST', body: JSON.stringify({ name: fd.get('name'), minutes: Number(fd.get('minutes')) || 60 }) });
+      toast('已开启告警静默窗口 ✓', 'ok');
+      renderAlertSilencesPage(el);
+    };
+    el.querySelectorAll('[data-sil-del]').forEach((b) => { b.onclick = async () => { await api(`/api/admin/alert-silences/${b.dataset.silDel}`, { method: 'DELETE' }); renderAlertSilencesPage(el); }; });
+  }
+
+  async function renderApiKeysSessionsPage(el) {
+    const [keys, sess] = await Promise.all([api('/api/admin/api-keys'), api('/api/admin/sessions')]);
+    el.innerHTML = `
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(360px,1fr));gap:14px;">
+        <div class="card" style="padding:16px;">
+          <h3 style="margin:0 0 10px;">🔑 REST API Keys（${(keys.keys || []).length}）</h3>
+          <form id="pg-ak-form" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+            <input name="name" placeholder="用途（如 Obsidian 同步）" required style="flex:1;min-width:150px;" />
+            <select name="scope" style="width:auto;"><option value="read">read</option><option value="write">write</option><option value="admin">admin</option></select>
+            <button class="btn btn-primary small">生成 Key</button>
+          </form>
+          ${(keys.keys || []).map((k) => `<div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-bottom:1px solid rgba(148,163,184,.12);">
+            <span><code>${esc(k.key_prefix)}…</code> <strong>${esc(k.name)}</strong> <span class="badge small">${esc(k.scope)}</span></span>
+            <button class="btn small" data-del-ak="${k.id}" style="color:#ef4444;">撤销</button>
+          </div>`).join('') || '<p class="muted small">暂无 API Key</p>'}
+          <div class="muted small" style="margin-top:10px;">Obsidian 同步接口：<code>GET /api/sync/obsidian/pull</code> · <code>POST /api/sync/obsidian/push</code></div>
+        </div>
+        <div class="card" style="padding:16px;">
+          <h3 style="margin:0 0 10px;">💻 在线登录会话设备（${(sess.sessions || []).length}）</h3>
+          ${(sess.sessions || []).map((s) => `<div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-bottom:1px solid rgba(148,163,184,.12);gap:8px;">
+            <div class="small"><strong>${esc(s.ip || '-')}</strong> <span class="muted">${esc(String(s.ua || '').slice(0, 42))}</span></div>
+            <button class="btn small" data-kick-sess="${s.id}" style="color:#ef4444;">踢下线</button>
+          </div>`).join('') || '<p class="muted small">暂无活跃会话</p>'}
+        </div>
+      </div>`;
+    document.getElementById('pg-ak-form').onsubmit = async (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const r = await api('/api/admin/api-keys', { method: 'POST', body: JSON.stringify({ name: fd.get('name'), scope: fd.get('scope') }) });
+      window.auraCopy(r.apiKey, `已生成并复制 API Key：${r.prefix}…`);
+      renderApiKeysSessionsPage(el);
+    };
+    el.querySelectorAll('[data-del-ak]').forEach((b) => { b.onclick = async () => { await api(`/api/admin/api-keys/${b.dataset.delAk}`, { method: 'DELETE' }); renderApiKeysSessionsPage(el); }; });
+    el.querySelectorAll('[data-kick-sess]').forEach((b) => { b.onclick = async () => { await api(`/api/admin/sessions/${b.dataset.kickSess}`, { method: 'DELETE' }); toast('已踢下线', 'ok'); renderApiKeysSessionsPage(el); }; });
+  }
+
+  async function renderRbacInvitePage(el) {
+    const [users, inv] = await Promise.all([api('/api/admin/users'), api('/api/admin/invite-codes')]);
+    el.innerHTML = `
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(360px,1fr));gap:14px;">
+        <div class="card" style="padding:16px;">
+          <h3 style="margin:0 0 10px;">👥 RBAC 多用户角色（${(users.users || []).length}）</h3>
+          <form id="pg-usr-form" style="display:grid;grid-template-columns:1fr 1fr auto auto;gap:6px;margin-bottom:12px;">
+            <input name="username" placeholder="用户名" required />
+            <input name="password" type="password" placeholder="密码≥6位" required />
+            <select name="role" style="width:auto;"><option value="viewer">viewer</option><option value="editor">editor</option><option value="ops">ops</option><option value="admin">admin</option></select>
+            <button class="btn btn-primary small">新建</button>
+          </form>
+          ${(users.users || []).map((u) => `<div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-bottom:1px solid rgba(148,163,184,.12);">
+            <span><strong>${esc(u.username)}</strong> <span class="badge small">${esc(u.role || 'admin')}</span></span>
+            <span class="muted small">${esc(String(u.last_login_at || u.created_at || '').slice(0, 10))}</span>
+          </div>`).join('')}
+        </div>
+        <div class="card" style="padding:16px;">
+          <h3 style="margin:0 0 10px;">🎫 私密专栏邀请码（${(inv.codes || []).length}）</h3>
+          <form id="pg-inv-form" style="display:flex;gap:8px;margin-bottom:12px;">
+            <input name="series_slug" placeholder="专栏 slug（留空通用）" style="flex:1;" />
+            <button class="btn btn-primary small">生成邀请码</button>
+          </form>
+          ${(inv.codes || []).map((c) => `<div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-bottom:1px solid rgba(148,163,184,.12);">
+            <span><code>${esc(c.code)}</code> <span class="muted small">${c.used_count}/${c.max_uses}</span></span>
+            <button class="btn small" data-inv-del="${c.id}" style="color:#ef4444;">删除</button>
+          </div>`).join('') || '<p class="muted small">暂无邀请码</p>'}
+        </div>
+      </div>`;
+    document.getElementById('pg-usr-form').onsubmit = async (e) => {
+      e.preventDefault();
+      await api('/api/admin/users', { method: 'POST', body: JSON.stringify(Object.fromEntries(new FormData(e.target).entries())) });
+      toast('用户已创建 ✓', 'ok');
+      renderRbacInvitePage(el);
+    };
+    document.getElementById('pg-inv-form').onsubmit = async (e) => {
+      e.preventDefault();
+      const r = await api('/api/admin/invite-codes', { method: 'POST', body: JSON.stringify({ series_slug: e.target.series_slug.value }) });
+      window.auraCopy(r.code, `已生成邀请码：${r.code}`);
+      renderRbacInvitePage(el);
+    };
+    el.querySelectorAll('[data-inv-del]').forEach((b) => { b.onclick = async () => { await api(`/api/admin/invite-codes/${b.dataset.invDel}`, { method: 'DELETE' }); renderRbacInvitePage(el); }; });
   }
 
   async function renderGrafanaDashboard(el) {
@@ -2464,11 +2681,7 @@
           <button class="btn small" data-diag="audit">归因操作审计</button>
           <button class="btn small" id="btn-gen-report">生成并保存巡检日报</button>
           <button class="btn small" id="btn-ai-test">测试模型连通性</button>
-          <button type="button" class="btn small btn-primary" id="btn-v29-hub">✨ V2.9 扩展工作台</button>
-          <button type="button" class="btn small btn-primary" id="btn-v30-hub">🚀 V3.0 自动化中心</button>
         </div>
-        <div id="v29-hub-wrap" style="margin-top:12px;"></div>
-        <div id="v30-hub-wrap" style="margin-top:12px;"></div>
       </div>
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px;margin-bottom:14px;">
         <div class="card" style="padding:14px;">

@@ -119,3 +119,6 @@
 - **现代左侧边栏控制台 & 内嵌 Grafana 大屏**：
   - 后台重构为左侧固定分组侧边栏（`242px`，移动端抽屉式折叠）+ 右侧宽屏工作区（`1560px`），顶部面包屑栏提供快速刷新与前台直达。
   - `概览与大屏` 新增 **`Grafana 监控大屏`** 子视图，直接内嵌 `http://<host>:3001/d/aura-node-overview/af15993`（支持 `1h/6h/24h/7d` 时间切换、深浅色切换与 30s 自动刷新）；`monitoring/docker-compose.monitoring.yml` 已开启 `GF_SECURITY_ALLOW_EMBEDDING=true` 与匿名只读 `Viewer`。
+- **菜单归位与工具箱扩充（27 合 1）**：
+  - 将原 `AI 智能中心` 下的 V2.9/V3.0 折叠按钮彻底拆解为左侧边栏一级子项：`堡垒与容器`（新增 `Cron 定时任务`、`Compose 模板库`）、`拨测与日志`（新增 `SSL 证书监控`、`告警静默窗口`）、`安全与备份`（新增 `API Keys 与会话`、`RBAC 与邀请码`）。
+  - 将原后台 `部署配置生成` 迁入前台 `/tools/` SRE 运维工具箱，并新增 **`kubectl 排障命令生成器`** 与 **`UFW / firewalld 防火墙规则生成`**。
