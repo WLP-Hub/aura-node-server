@@ -669,3 +669,60 @@ body.reader-wide .sidebar {
   background: linear-gradient(90deg, transparent, rgba(118, 128, 249, 0.45), transparent);
   margin: 1.8em 0;
 }
+
+/* --- 工具箱深色 IDE 级终端代码块与语法高亮（强制左对齐） --- */
+#sre-tools-app,
+.tools-panel,
+.tools-panel pre,
+.tools-panel code,
+.ai-output {
+  text-align: left !important;
+}
+.code-viewer {
+  background: #0f172a;
+  color: #e2e8f0;
+  border-radius: 12px;
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  overflow: hidden;
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.18);
+  text-align: left !important;
+}
+.code-viewer-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 8px 14px;
+  background: rgba(30, 41, 59, 0.9);
+  border-bottom: 1px solid rgba(148, 163, 184, 0.15);
+  font-size: 12px;
+  color: #94a3b8;
+}
+.code-viewer-dots {
+  display: inline-flex;
+  gap: 6px;
+  margin-right: 8px;
+}
+.code-viewer-dots i {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  display: inline-block;
+}
+.code-viewer pre {
+  margin: 0 !important;
+  padding: 14px 16px !important;
+  background: transparent !important;
+  color: #e2e8f0 !important;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace !important;
+  font-size: 13px !important;
+  line-height: 1.65 !important;
+  white-space: pre !important;
+  overflow-x: auto !important;
+  max-height: 460px;
+}
+.hl-comment { color: #64748b; font-style: italic; }
+.hl-kw { color: #c084fc; font-weight: 600; }
+.hl-str { color: #86efac; }
+.hl-var { color: #38bdf8; }
+.hl-num { color: #fbbf24; }
+.hl-key { color: #93c5fd; }

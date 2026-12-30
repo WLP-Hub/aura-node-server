@@ -93,7 +93,7 @@ aura-node-server/
 
 - **多语言 i18n（中/英）** 与 **PWA 离线缓存（`public/sw.js`）**
 - **自定义单页 CMS（`/p/:slug/`）**、**短链跳转统计（`/go/:code`）**、**访客留言板（`/guestbook/`）**、**个人运维网址导航（`/nav/`，自动把 `127.0.0.1`/`localhost` 映射为当前服务器地址）**
-- **20 合 1 SRE 运维工具箱（`/tools/`）**：新增 Linux 初始化脚本、systemd、Docker/Compose、备份脚本、Prometheus 告警、Nginx 反代、**Kubernetes YAML**、**Dockerfile 多阶段构建**、**JSON→YAML**、**配置 Diff 对比**、Crontab、CIDR、Chmod、排障命令速查、JWT/JSON/Base64/强密码/Hash/时间戳/正则（纯浏览器本地执行，零上传）
+- **SRE 运维工具箱（`/tools/`）**：5 大模块（脚本与编排 / 监控与网关 / 网络与系统 / 编解码与安全 / 时间与文本），内置 **深色 IDE 级终端代码块与语法高亮**（左对齐、一键复制与下载），覆盖 Linux 初始化、systemd、Docker/Compose、K8s YAML、Dockerfile、SSL/Certbot 续期、SSH Config、备份脚本、Prometheus 告警、PromQL 速查、Nginx 反代、HTTP 状态码、Crontab、CIDR、Chmod、排障命令、JWT/JSON/YAML/Base64/强密码/Hash/时间戳/正则/Diff
 - **后台监控联动卡片**：`GET /api/admin/monitoring/probe` 实时探测 Prometheus `:9090` 与 Grafana `:3001` 存活状态，链接动态使用 `location.hostname`
 - **阅读模式增强**：一键护眼纸张模式（sepia）、字号调节（小/中/大）、宽屏专注模式、导出 PDF
 - **全套监控接入**：Prometheus `/metrics`、Grafana 开箱看板 `monitoring/grafana-dashboard.json`、Zabbix `/api/zabbix`

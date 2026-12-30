@@ -24,7 +24,7 @@
 - `GET /` — 首页（支持 `?q=`、`?cat=`、`?tag=`、`?page=`）
 - `GET/POST /blog/:slug/`（兼容 `/posts/:slug`）— 文章详情、私密解锁、TOC、分享海报、护眼/字号/宽屏、楼中楼评论
 - `GET /series/`、`/series/:slug/` — 专栏列表与 Book/Wiki 文档阅读模式
-- `GET /archive/`、`/links/`、`/guestbook/`、`/nav/`（动态主机映射书签导航）、`/tools/`（20 合 1 纯本地 SRE 工具箱）、`/qa/`、`/about/`
+- `GET /archive/`、`/links/`、`/guestbook/`、`/nav/`（动态主机映射书签导航）、`/tools/`（5 大模块纯本地 SRE 工具箱 + 深色终端语法高亮）、`/qa/`、`/about/`
 - `GET /p/:slug/` — 自定义独立单页（CMS）
 - `GET /go/:code` — 短链 302 跳转并累加点击数
 - `GET /rss.xml`、`/sitemap.xml`、`/sw.js`、`/manifest.webmanifest`

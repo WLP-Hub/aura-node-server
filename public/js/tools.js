@@ -34,27 +34,50 @@
     toast(`已下载 ${filename}`, 'ok');
   }
 
+  function highlightCode(raw) {
+    return String(raw || '').split('\n').map((line) => {
+      const trimmed = line.trimStart();
+      if (trimmed.startsWith('#') || trimmed.startsWith('//')) {
+        return `<span class="hl-comment">${esc(line)}</span>`;
+      }
+      let out = esc(line);
+      // 字符串
+      out = out.replace(/(&quot;[^&]*&quot;|'[^']*')/g, '<span class="hl-str">$1</span>');
+      // Shell 变量
+      out = out.replace(/(\$\{?[A-Za-z_][A-Za-z0-9_]*\}?)/g, '<span class="hl-var">$1</span>');
+      // YAML / INI / JSON 键名
+      out = out.replace(/^(\s*)([A-Za-z_][A-Za-z0-9_.-]*)(:|=)/, '$1<span class="hl-key">$2</span>$3');
+      // Shell / Dockerfile / K8s 常用关键字
+      out = out.replace(/\b(set|if|then|else|fi|for|do|done|echo|mkdir|chmod|chown|apt-get|systemctl|curl|tar|find|cat|grep|FROM|WORKDIR|COPY|RUN|USER|EXPOSE|HEALTHCHECK|CMD|ENTRYPOINT|ENV|server|location|proxy_pass|listen)\b/g, '<span class="hl-kw">$1</span>');
+      return out;
+    }).join('\n');
+  }
+
   const TOOLS = [
-    { id: 'linux-init', cat: '生成器', label: 'Linux 初始化脚本' },
-    { id: 'systemd', cat: '生成器', label: 'systemd 服务' },
-    { id: 'docker-gen', cat: '生成器', label: 'Docker / Compose' },
-    { id: 'backup-sh', cat: '生成器', label: '备份与清理脚本' },
-    { id: 'prom-alert', cat: '生成器', label: 'Prometheus 告警' },
-    { id: 'nginx-gen', cat: '生成器', label: 'Nginx 反代片段' },
-    { id: 'k8s-gen', cat: '生成器', label: 'Kubernetes YAML' },
-    { id: 'dockerfile-gen', cat: '生成器', label: 'Dockerfile 生成' },
-    { id: 'cron', cat: '计算/速查', label: 'Crontab 翻译' },
-    { id: 'cidr', cat: '计算/速查', label: 'CIDR 子网计算' },
-    { id: 'chmod', cat: '计算/速查', label: 'Chmod 权限计算' },
-    { id: 'cheatsheet', cat: '计算/速查', label: '排障命令速查' },
-    { id: 'json', cat: '编解码', label: 'JSON 格式化' },
-    { id: 'jwt', cat: '编解码', label: 'JWT 解码' },
-    { id: 'codec', cat: '编解码', label: 'Base64 / URL' },
-    { id: 'crypto', cat: '编解码', label: '密码 / UUID / Hash' },
-    { id: 'timestamp', cat: '时间/正则', label: '时间戳转换' },
-    { id: 'regex', cat: '时间/正则', label: '正则测试器' },
-    { id: 'yaml-json', cat: '时间/正则', label: 'YAML ↔ JSON' },
-    { id: 'diff', cat: '时间/正则', label: '配置 Diff 对比' },
+    { id: 'linux-init', cat: '脚本与编排', label: 'Linux 初始化脚本' },
+    { id: 'systemd', cat: '脚本与编排', label: 'systemd 服务' },
+    { id: 'docker-gen', cat: '脚本与编排', label: 'Docker / Compose' },
+    { id: 'k8s-gen', cat: '脚本与编排', label: 'Kubernetes YAML' },
+    { id: 'dockerfile-gen', cat: '脚本与编排', label: 'Dockerfile 生成' },
+    { id: 'ssl-gen', cat: '脚本与编排', label: 'SSL / Certbot 续期' },
+    { id: 'ssh-gen', cat: '脚本与编排', label: 'SSH Config 生成' },
+    { id: 'backup-sh', cat: '监控与网关', label: '备份与清理脚本' },
+    { id: 'prom-alert', cat: '监控与网关', label: 'Prometheus 告警' },
+    { id: 'promql', cat: '监控与网关', label: 'PromQL 查询速查' },
+    { id: 'nginx-gen', cat: '监控与网关', label: 'Nginx 反代片段' },
+    { id: 'cron', cat: '网络与系统', label: 'Crontab 翻译' },
+    { id: 'cidr', cat: '网络与系统', label: 'CIDR 子网计算' },
+    { id: 'chmod', cat: '网络与系统', label: 'Chmod 权限计算' },
+    { id: 'http-codes', cat: '网络与系统', label: 'HTTP 状态码速查' },
+    { id: 'cheatsheet', cat: '网络与系统', label: '排障命令速查' },
+    { id: 'json', cat: '编解码与安全', label: 'JSON 格式化' },
+    { id: 'yaml-json', cat: '编解码与安全', label: 'YAML ↔ JSON' },
+    { id: 'jwt', cat: '编解码与安全', label: 'JWT 解码' },
+    { id: 'codec', cat: '编解码与安全', label: 'Base64 / URL' },
+    { id: 'crypto', cat: '编解码与安全', label: '密码 / UUID / Hash' },
+    { id: 'timestamp', cat: '时间与文本', label: '时间戳转换' },
+    { id: 'regex', cat: '时间与文本', label: '正则测试器' },
+    { id: 'diff', cat: '时间与文本', label: '配置 Diff 对比' },
   ];
 
   const CHEATSHEET = [
@@ -112,23 +135,38 @@
 
   function outBlock(id, filename) {
     return `
-      <div style="display:flex;justify-content:space-between;align-items:center;margin:12px 0 6px;flex-wrap:wrap;gap:6px;">
-        <strong class="small">生成结果</strong>
-        <div style="display:flex;gap:6px;">
-          <button type="button" class="btn small" id="${id}-copy">复制</button>
-          ${filename ? `<button type="button" class="btn small btn-primary" id="${id}-dl">下载 ${esc(filename)}</button>` : ''}
+      <div class="code-viewer" style="margin-top:14px;">
+        <div class="code-viewer-head">
+          <div style="display:flex;align-items:center;">
+            <span class="code-viewer-dots"><i style="background:#ef4444;"></i><i style="background:#f59e0b;"></i><i style="background:#10b981;"></i></span>
+            <span class="mono">${esc(filename || 'output')}</span>
+          </div>
+          <div style="display:flex;gap:6px;">
+            <button type="button" class="btn small" id="${id}-copy">复制</button>
+            ${filename ? `<button type="button" class="btn small btn-primary" id="${id}-dl">下载 ${esc(filename)}</button>` : ''}
+          </div>
         </div>
-      </div>
-      <pre id="${id}-out" class="ai-output" style="white-space:pre-wrap;min-height:140px;max-height:420px;overflow:auto;"></pre>`;
+        <pre id="${id}-out"></pre>
+      </div>`;
   }
 
   function bindOut(id, filename) {
-    const out = document.getElementById(`${id}-out`);
-    document.getElementById(`${id}-copy`).onclick = () => copyText(out.textContent);
+    const pre = document.getElementById(`${id}-out`);
+    let rawText = '';
+    const proxy = {
+      set textContent(val) {
+        rawText = String(val ?? '');
+        pre.innerHTML = highlightCode(rawText);
+      },
+      get textContent() {
+        return rawText;
+      },
+    };
+    document.getElementById(`${id}-copy`).onclick = () => copyText(rawText);
     if (filename) {
-      document.getElementById(`${id}-dl`).onclick = () => downloadFile(filename, out.textContent);
+      document.getElementById(`${id}-dl`).onclick = () => downloadFile(filename, rawText);
     }
-    return out;
+    return proxy;
   }
 
   function renderTool(id) {
@@ -527,6 +565,88 @@ spec:
       };
       document.getElementById('df-run').onclick = run;
       run();
+    } else if (id === 'ssl-gen') {
+      el.innerHTML = `
+        <h2 style="margin:0 0 6px;">🔐 SSL / Certbot 自动续期脚本生成器</h2>
+        <div class="tool-grid-2">
+          <div><label class="small muted">域名</label><input id="ssl-dom" value="blog.example.com" /></div>
+          <div><label class="small muted">通知邮箱</label><input id="ssl-mail" value="admin@example.com" /></div>
+        </div>
+        ${outBlock('ssl', 'certbot-renew.sh')}`;
+      const out = bindOut('ssl', 'certbot-renew.sh');
+      const gen = () => {
+        const d = document.getElementById('ssl-dom').value.trim() || 'example.com';
+        const m = document.getElementById('ssl-mail').value.trim() || 'admin@example.com';
+        out.textContent = `#!/usr/bin/env bash
+set -Eeuo pipefail
+# 安装 Certbot 与 Nginx 插件
+apt-get update -y && apt-get install -y certbot python3-certbot-nginx
+
+# 申请并自动配置 HTTPS 证书
+certbot --nginx -d ${d} -m ${m} --agree-tos --non-interactive --redirect
+
+# 测试自动续期
+certbot renew --dry-run
+
+# 建议加入 crontab 每周校验一次：
+# 0 4 * * 1 certbot renew --quiet --deploy-hook "systemctl reload nginx"`;
+      };
+      el.querySelectorAll('input').forEach((i) => i.addEventListener('input', gen));
+      gen();
+    } else if (id === 'ssh-gen') {
+      el.innerHTML = `
+        <h2 style="margin:0 0 6px;">🗝 SSH Config 与免密登录生成器</h2>
+        <div class="tool-grid-2">
+          <div><label class="small muted">主机别名 Host</label><input id="sh-alias" value="aura-vm" /></div>
+          <div><label class="small muted">服务器 IP / 域名</label><input id="sh-host" value="10.0.0.112" /></div>
+          <div><label class="small muted">用户名</label><input id="sh-user" value="root" /></div>
+          <div><label class="small muted">端口</label><input id="sh-port" type="number" value="22" /></div>
+        </div>
+        ${outBlock('ssh', 'ssh_config')}`;
+      const out = bindOut('ssh', 'ssh_config');
+      const gen = () => {
+        const a = document.getElementById('sh-alias').value.trim() || 'my-server';
+        const h = document.getElementById('sh-host').value.trim() || '10.0.0.112';
+        const u = document.getElementById('sh-user').value.trim() || 'root';
+        const p = Number(document.getElementById('sh-port').value) || 22;
+        out.textContent = `# 追加到 ~/.ssh/config：
+Host ${a}
+    HostName ${h}
+    User ${u}
+    Port ${p}
+    ServerAliveInterval 60
+    ServerAliveCountMax 3
+
+# 生成 ED25519 密钥并上传免密登录：
+# ssh-keygen -t ed25519 -C "${u}@${a}"
+# ssh-copy-id -p ${p} ${u}@${h}
+# ssh ${a}`;
+      };
+      el.querySelectorAll('input').forEach((i) => i.addEventListener('input', gen));
+      gen();
+    } else if (id === 'promql') {
+      const queries = [
+        ['CPU 使用率 (%)', '100 - (avg by(instance)(rate(node_cpu_seconds_total{mode="idle"}[5m])) * 100)'],
+        ['内存使用率 (%)', '(1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes) * 100'],
+        ['根分区磁盘使用率 (%)', '(1 - node_filesystem_avail_bytes{mountpoint="/"} / node_filesystem_size_bytes{mountpoint="/"}) * 100'],
+        ['AURA 站点错误率 (%)', '(aura_today_errors / clamp_min(aura_today_pv, 1)) * 100'],
+        ['AURA 内存 RSS (MB)', 'aura_process_resident_memory_bytes / 1024 / 1024'],
+      ];
+      el.innerHTML = `<h2 style="margin:0 0 10px;">📊 常用 PromQL 查询速查</h2>` + queries.map(([lbl, q]) => `
+        <div class="code-viewer" style="margin-bottom:10px;">
+          <div class="code-viewer-head"><span>${esc(lbl)}</span><button type="button" class="btn small" data-pq="${esc(q)}">复制</button></div>
+          <pre style="padding:10px 14px !important;">${highlightCode(q)}</pre>
+        </div>`).join('');
+      el.querySelectorAll('[data-pq]').forEach((b) => (b.onclick = () => copyText(b.dataset.pq)));
+    } else if (id === 'http-codes') {
+      const codes = [
+        ['200 OK', '请求成功'], ['201 Created', '资源已创建'], ['204 No Content', '成功但无返回体'],
+        ['301 Moved Permanently', '永久重定向'], ['302 Found', '临时重定向（短链跳转）'], ['304 Not Modified', '命中本地缓存'],
+        ['400 Bad Request', '请求参数或格式有误'], ['401 Unauthorized', '未登录或会话/Token 无效'], ['403 Forbidden', '无权限访问或 IP 被封禁'],
+        ['404 Not Found', '资源不存在'], ['413 Payload Too Large', '上传文件或请求体过大'], ['429 Too Many Requests', '触发频率限流'],
+        ['500 Internal Server Error', '服务端未捕获异常'], ['502 Bad Gateway', '反代后端未响应'], ['504 Gateway Timeout', '反代后端超时'],
+      ];
+      el.innerHTML = `<h2 style="margin:0 0 10px;">🔢 HTTP 状态码速查</h2><table style="width:100%;border-collapse:collapse;font-size:13px;"><tbody>${codes.map(([c, d]) => `<tr style="border-bottom:1px solid rgba(148,163,184,.18);"><td style="padding:7px 8px;width:210px;"><code class="mono"><strong>${c}</strong></code></td><td style="padding:7px 8px;">${d}</td></tr>`).join('')}</tbody></table>`;
     } else if (id === 'cron') {
       el.innerHTML = `
         <h2 style="margin:0 0 6px;">⏱ Crontab 表达式生成与翻译</h2>

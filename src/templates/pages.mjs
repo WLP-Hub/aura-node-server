@@ -45,7 +45,7 @@ export function renderLayout({ title, description = '', settings = {}, activeNav
   <link rel="alternate" type="application/rss+xml" title="${escapeHtml(siteTitle)}" href="/rss.xml" />
   <meta name="theme-color" content="#0b1020" media="(prefers-color-scheme: dark)" />
   <meta name="theme-color" content="#f4f6fb" media="(prefers-color-scheme: light)" />
-  <link rel="stylesheet" href="/css/app.css?v=20261230b" />
+  <link rel="stylesheet" href="/css/app.css?v=20261230c" />
   <style>:root { --brand-indigo: ${escapeHtml(accent)}; }</style>
   <script>
     (function () {
@@ -747,16 +747,16 @@ export function renderQAPage({ settings }) {
 export function renderToolsPage({ settings }) {
   const bodyHtml = `
     <div style="margin:6px 0 16px;display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:8px;">
-      <h1 style="margin:0;">🛠 SRE 运维工具箱 <span class="badge small">16 合 1</span></h1>
+      <h1 style="margin:0;">🛠 SRE 运维工具箱</h1>
       <span class="muted small">所有脚本生成、JWT 解码、密码与 Hash 均在浏览器本地完成，安全不上传</span>
     </div>
-    <div id="sre-tools-app" class="card" style="padding:20px;text-align:center;">正在加载工具箱…</div>`;
+    <div id="sre-tools-app" style="text-align:left;">正在加载工具箱…</div>`;
   return renderLayout({
     title: 'SRE 工具箱',
     settings,
     activeNav: '/tools/',
     bodyHtml,
-    extraScript: '<script src="/js/tools.js?v=20261230b"></script>',
+    extraScript: '<script src="/js/tools.js?v=20261230c"></script>',
   });
 }
 
@@ -940,6 +940,6 @@ export function renderAdminPage({ settings }) {
     settings,
     activeNav: '/admin/',
     bodyHtml,
-    extraScript: '<script src="/js/admin.js?v=20261230b"></script>',
+    extraScript: '<script src="/js/admin.js?v=20261230c"></script>',
   });
 }
