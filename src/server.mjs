@@ -2197,6 +2197,75 @@ async function handleRequest(req, res) {
         }
       }
 
+      // 统一多模块一键删除 / 清理接口（强制 confirmed: true 与审计留痕）
+      if (method === 'POST' && pathname === '/api/admin/bulk-delete') {
+        const body = await readJsonBody(req);
+        if (body.confirmed !== true) {
+          bytesSent = sendJson(res, 400, { error: '危险批量删除必须经过人工二次确认（confirmed: true）' });
+          return finishLog();
+        }
+        const target = String(body.target || '');
+        const mode = String(body.mode || 'all');
+        let deleted = 0;
+
+        if (target === 'categories') {
+          if (mode === 'empty') {
+            deleted = db.prepare('DELETE FROM categories WHERE id NOT IN (SELECT DISTINCT category_id FROM posts WHERE category_id IS NOT NULL)').run().changes;
+          } else {
+            db.prepare('UPDATE posts SET category_id = NULL WHERE category_id IS NOT NULL').run();
+            deleted = db.prepare('DELETE FROM categories').run().changes;
+          }
+        } else if (target === 'series') {
+          if (mode === 'empty') {
+            deleted = db.prepare('DELETE FROM series WHERE id NOT IN (SELECT DISTINCT series_id FROM posts WHERE series_id IS NOT NULL)').run().changes;
+          } else {
+            db.prepare('UPDATE posts SET series_id = NULL WHERE series_id IS NOT NULL').run();
+            deleted = db.prepare('DELETE FROM series').run().changes;
+          }
+        } else if (target === 'tags') {
+          if (mode === 'empty') {
+            deleted = db.prepare('DELETE FROM tags WHERE id NOT IN (SELECT DISTINCT tag_id FROM post_tags)').run().changes;
+          } else {
+            db.prepare('DELETE FROM post_tags').run();
+            deleted = db.prepare('DELETE FROM tags').run().changes;
+          }
+        } else if (target === 'posts') {
+          if (mode === 'drafts') {
+            db.prepare("DELETE FROM post_tags WHERE post_id IN (SELECT id FROM posts WHERE status = 'draft')").run();
+            db.prepare("DELETE FROM comments WHERE post_id IN (SELECT id FROM posts WHERE status = 'draft')").run();
+            deleted = db.prepare("DELETE FROM posts WHERE status = 'draft'").run().changes;
+          } else {
+            db.prepare('DELETE FROM post_tags').run();
+            db.prepare('DELETE FROM comments').run();
+            deleted = db.prepare('DELETE FROM posts').run().changes;
+          }
+        } else if (target === 'comments') {
+          deleted = mode === 'pending'
+            ? db.prepare("DELETE FROM comments WHERE status != 'approved'").run().changes
+            : db.prepare('DELETE FROM comments').run().changes;
+        } else if (target === 'links') {
+          deleted = mode === 'pending'
+            ? db.prepare("DELETE FROM links WHERE status != 'approved'").run().changes
+            : db.prepare('DELETE FROM links').run().changes;
+        } else if (target === 'guestbook') {
+          deleted = db.prepare('DELETE FROM guestbook').run().changes;
+        } else if (target === 'ip_rules') {
+          deleted = mode === 'expired'
+            ? db.prepare("DELETE FROM ip_rules WHERE expires_at IS NOT NULL AND expires_at < ?").run(new Date().toISOString()).changes
+            : db.prepare('DELETE FROM ip_rules').run().changes;
+        } else if (target === 'ai_reports') {
+          deleted = db.prepare('DELETE FROM ai_reports').run().changes;
+        } else if (target === 'access_logs') {
+          deleted = db.prepare('DELETE FROM access_logs').run().changes;
+        } else {
+          bytesSent = sendJson(res, 400, { error: `不支持的清理目标: ${target}` });
+          return finishLog();
+        }
+        recordAuditLog({ operator: user.username, module: target, action: `bulk_delete_${mode}`, detail: { deleted }, ip });
+        bytesSent = sendJson(res, 200, { ok: true, target, mode, deleted });
+        return finishLog();
+      }
+
       // 分类 / 专栏 / 标签
       if (pathname === '/api/admin/categories') {
         if (method === 'GET') {

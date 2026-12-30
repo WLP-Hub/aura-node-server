@@ -1221,6 +1221,7 @@
           <button class="btn small" id="btn-batch-import">批量导入 .md</button>
           <input type="file" id="batch-md-input" accept=".md,.markdown" multiple hidden />
           <a class="btn small" href="/api/admin/posts/export-all">全站导出 JSON</a>
+          ${cntDraft > 0 ? `<button class="btn small" id="btn-clear-drafts" style="color:#ef4444;">清空草稿 (${cntDraft})</button>` : ''}
         </div>
       </div>
 
@@ -1458,6 +1459,13 @@
     };
 
     document.getElementById('btn-new-post').onclick = () => openPostEditor(null);
+    const btnClearDrafts = document.getElementById('btn-clear-drafts');
+    if (btnClearDrafts) btnClearDrafts.onclick = async () => {
+      if (!confirm(`确认一键清空全部 ${cntDraft} 篇草稿？此操作不可恢复。`)) return;
+      const r = await api('/api/admin/bulk-delete', { method: 'POST', body: JSON.stringify({ target: 'posts', mode: 'drafts', confirmed: true }) });
+      toast(`已清空 ${r.deleted} 篇草稿`, 'ok');
+      renderPosts(el);
+    };
 
     const openImportPreviewModal = (rawFileList, isFolder) => {
       const ignoreDirs = new Set(['.git', 'node_modules', '.obsidian', '.trash', '__macosx', '.vscode']);
@@ -1825,23 +1833,41 @@
     el.innerHTML = `
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px;">
         <div class="card" style="padding:14px;">
-          <h4 style="margin:0 0 8px;">分类</h4>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:8px;flex-wrap:wrap;">
+            <h4 style="margin:0;">分类（${categories.length}）</h4>
+            <div style="display:flex;gap:4px;">
+              <button type="button" class="btn small" data-bulk-tax="categories:empty">清空气项</button>
+              <button type="button" class="btn small" data-bulk-tax="categories:all" style="color:#ef4444;">一键清空</button>
+            </div>
+          </div>
           <form id="cat-form" style="display:flex;gap:6px;margin-bottom:10px;">
             <input name="name" placeholder="新分类名称" required />
             <button class="btn btn-primary small">添加</button>
           </form>
-          ${categories.map((c) => `<div style="display:flex;justify-content:space-between;padding:4px 0;"><span>${esc(c.name)} <span class="muted small">(${esc(c.slug)})</span></span><button class="btn small" data-del-cat="${c.id}">删</button></div>`).join('')}
+          ${categories.map((c) => `<div style="display:flex;justify-content:space-between;padding:4px 0;"><span>${esc(c.name)} <span class="muted small">(${esc(c.slug)})</span></span><button class="btn small" data-del-cat="${c.id}">删</button></div>`).join('') || '<span class="muted small">暂无分类</span>'}
         </div>
         <div class="card" style="padding:14px;">
-          <h4 style="margin:0 0 8px;">专栏 / 系列</h4>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:8px;flex-wrap:wrap;">
+            <h4 style="margin:0;">专栏 / 系列（${series.length}）</h4>
+            <div style="display:flex;gap:4px;">
+              <button type="button" class="btn small" data-bulk-tax="series:empty">清空气项</button>
+              <button type="button" class="btn small" data-bulk-tax="series:all" style="color:#ef4444;">一键清空</button>
+            </div>
+          </div>
           <form id="ser-form" style="display:flex;gap:6px;margin-bottom:10px;">
             <input name="name" placeholder="新专栏名称" required />
             <button class="btn btn-primary small">添加</button>
           </form>
-          ${series.map((s) => `<div style="display:flex;justify-content:space-between;padding:4px 0;"><span>${esc(s.name)} <span class="muted small">(${esc(s.slug)})</span></span><button class="btn small" data-del-ser="${s.id}">删</button></div>`).join('')}
+          ${series.map((s) => `<div style="display:flex;justify-content:space-between;padding:4px 0;"><span>${esc(s.name)} <span class="muted small">(${esc(s.slug)})</span></span><button class="btn small" data-del-ser="${s.id}">删</button></div>`).join('') || '<span class="muted small">暂无专栏</span>'}
         </div>
         <div class="card" style="padding:14px;">
-          <h4 style="margin:0 0 8px;">标签（${tags.length}）</h4>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:8px;flex-wrap:wrap;">
+            <h4 style="margin:0;">标签（${tags.length}）</h4>
+            <div style="display:flex;gap:4px;">
+              <button type="button" class="btn small" data-bulk-tax="tags:empty">清未引用</button>
+              <button type="button" class="btn small" data-bulk-tax="tags:all" style="color:#ef4444;">一键清空</button>
+            </div>
+          </div>
           <div style="display:flex;flex-wrap:wrap;gap:6px;">
             ${tags.map((t) => `<span class="badge small">${esc(t.name)} <a href="#" data-del-tag="${t.id}" style="color:#ef4444;margin-left:4px;">×</a></span>`).join('') || '<span class="muted small">暂无标签</span>'}
           </div>
@@ -1860,13 +1886,31 @@
     el.querySelectorAll('[data-del-cat]').forEach((b) => (b.onclick = async () => { await api(`/api/admin/categories/${b.dataset.delCat}`, { method: 'DELETE' }); switchTab('taxonomy'); }));
     el.querySelectorAll('[data-del-ser]').forEach((b) => (b.onclick = async () => { await api(`/api/admin/series/${b.dataset.delSer}`, { method: 'DELETE' }); switchTab('taxonomy'); }));
     el.querySelectorAll('[data-del-tag]').forEach((b) => (b.onclick = async (e) => { e.preventDefault(); await api(`/api/admin/tags/${b.dataset.delTag}`, { method: 'DELETE' }); switchTab('taxonomy'); }));
+    el.querySelectorAll('[data-bulk-tax]').forEach((b) => {
+      b.onclick = async () => {
+        const [target, mode] = b.dataset.bulkTax.split(':');
+        const msg = mode === 'empty'
+          ? `确认一键清理未被任何文章引用的「${target}」？`
+          : `确认一键清空全部「${target}」？（文章本身会保留，仅解除关联）`;
+        if (!confirm(msg)) return;
+        const r = await api('/api/admin/bulk-delete', { method: 'POST', body: JSON.stringify({ target, mode, confirmed: true }) });
+        toast(`已清理 ${r.deleted} 条记录`, 'ok');
+        switchTab('taxonomy');
+      };
+    });
   }
 
   async function renderCommentsAndLinks(el) {
     const [{ comments }, { links }] = await Promise.all([api('/api/admin/comments'), api('/api/admin/links')]);
     el.innerHTML = `
       <div class="card" style="padding:14px;margin-bottom:14px;">
-        <h3 style="margin:0 0 10px;">评论审核（${comments.length}）</h3>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+          <h3 style="margin:0;">评论审核（${comments.length}）</h3>
+          <div style="display:flex;gap:6px;">
+            <button type="button" class="btn small" data-bulk-cm="comments:pending">清空待审</button>
+            <button type="button" class="btn small" data-bulk-cm="comments:all" style="color:#ef4444;">一键清空</button>
+          </div>
+        </div>
         ${comments.map((c) => `
           <div style="border-bottom:1px solid rgba(148,163,184,.15);padding:8px 0;display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;">
             <div>
@@ -1880,7 +1924,13 @@
           </div>`).join('') || '<p class="muted small">暂无评论</p>'}
       </div>
       <div class="card" style="padding:14px;">
-        <h3 style="margin:0 0 10px;">友链管理（${links.length}）</h3>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+          <h3 style="margin:0;">友链管理（${links.length}）</h3>
+          <div style="display:flex;gap:6px;">
+            <button type="button" class="btn small" data-bulk-cm="links:pending">清空待审</button>
+            <button type="button" class="btn small" data-bulk-cm="links:all" style="color:#ef4444;">一键清空</button>
+          </div>
+        </div>
         <form id="lk-form" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;margin-bottom:12px;">
           <input name="name" placeholder="站点名称" required />
           <input name="url" placeholder="https://..." required />
@@ -1907,6 +1957,15 @@
     el.querySelectorAll('[data-cm-del]').forEach((b) => (b.onclick = async () => { await api(`/api/admin/comments/${b.dataset.cmDel}`, { method: 'DELETE' }); switchTab('comments'); }));
     el.querySelectorAll('[data-lk-ok]').forEach((b) => (b.onclick = async () => { await api(`/api/admin/links/${b.dataset.lkOk}`, { method: 'PATCH', body: JSON.stringify({ status: 'approved' }) }); switchTab('comments'); }));
     el.querySelectorAll('[data-lk-del]').forEach((b) => (b.onclick = async () => { await api(`/api/admin/links/${b.dataset.lkDel}`, { method: 'DELETE' }); switchTab('comments'); }));
+    el.querySelectorAll('[data-bulk-cm]').forEach((b) => {
+      b.onclick = async () => {
+        const [target, mode] = b.dataset.bulkCm.split(':');
+        if (!confirm(`确认执行批量清理：${target} (${mode})？此操作不可恢复。`)) return;
+        const r = await api('/api/admin/bulk-delete', { method: 'POST', body: JSON.stringify({ target, mode, confirmed: true }) });
+        toast(`已清理 ${r.deleted} 条记录`, 'ok');
+        switchTab('comments');
+      };
+    });
   }
 
   async function renderProjects(el) {
