@@ -373,7 +373,10 @@
     const { jobs } = await api('/api/admin/cron-jobs');
     el.innerHTML = `
       <div class="card" style="padding:16px;">
-        <h3 style="margin:0 0 10px;">⏱ 可视化 Cron 定时任务中心（${(jobs || []).length}）</h3>
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+          <h3 style="margin:0;">⏱ 可视化 Cron 定时任务中心（${(jobs || []).length}）</h3>
+          <button type="button" class="btn small" id="pg-cron-ai">🤖 AI 推荐定时策略</button>
+        </div>
         <form id="pg-cron-form" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;">
           <input name="name" placeholder="任务名称（如 每日备份）" required style="min-width:180px;flex:1;" />
           <input name="schedule" placeholder="daily:03:00 或 every:3600" value="daily:03:00" style="width:170px;" />
@@ -404,6 +407,9 @@
           </table>
         </div>
       </div>`;
+    document.getElementById('pg-cron-ai').onclick = () => {
+      openAiModal('Cron 定时任务策略建议', `当前已配置 ${(jobs || []).length} 个定时任务：${(jobs || []).map((j) => `${j.name}(${j.schedule}:${j.action_type})`).join('、') || '无'}。请结合 AURA NODE 运维最佳实践，推荐合理的备份、日志清理、镜像清理与巡检周期。`);
+    };
     document.getElementById('pg-cron-form').onsubmit = async (e) => {
       e.preventDefault();
       await api('/api/admin/cron-jobs', { method: 'POST', body: JSON.stringify(Object.fromEntries(new FormData(e.target).entries())) });
@@ -443,7 +449,10 @@
     const { domains } = await api('/api/admin/ssl/domains');
     el.innerHTML = `
       <div class="card" style="padding:16px;">
-        <h3 style="margin:0 0 10px;">🔐 SSL 证书到期监控（${(domains || []).length}）</h3>
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+          <h3 style="margin:0;">🔐 SSL 证书到期监控（${(domains || []).length}）</h3>
+          <button type="button" class="btn small" id="pg-ssl-ai">🤖 AI 证书体检</button>
+        </div>
         <form id="pg-ssl-form" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;">
           <input name="host" placeholder="输入域名，例如 github.com" required style="min-width:220px;flex:1;" />
           <input name="port" type="number" value="443" style="width:90px;" />
@@ -464,6 +473,9 @@
           </table>
         </div>
       </div>`;
+    document.getElementById('pg-ssl-ai').onclick = () => {
+      openAiModal('SSL 证书到期体检与续期建议', `请评估以下域名 SSL 证书剩余天数并给出 Certbot 自动续期检查命令：\n${(domains || []).map((d) => `- ${d.host}:${d.port || 443} 剩余 ${d.last_days_left ?? '未知'} 天`).join('\n') || '暂无监测域名'}`);
+    };
     document.getElementById('pg-ssl-form').onsubmit = async (e) => {
       e.preventDefault();
       const fd = new FormData(e.target);
@@ -1103,6 +1115,7 @@
             <div class="muted small">主机资产管理已整合至「🏰 堡垒机」一体化控制台</div>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="btn small" id="btn-mon-ai">🤖 AI 拨测分析</button>
             <a class="btn small" href="/api/admin/export/bundle">导出整站迁移包 JSON</a>
             <button type="button" class="btn btn-primary small" id="btn-mon-checkall">立即拨测全部</button>
           </div>
@@ -1124,6 +1137,9 @@
             </div>`).join('')}
         </div>
       </div>`;
+    document.getElementById('btn-mon-ai').onclick = () => {
+      openAiModal('服务拨测健康分析', `请分析以下服务拨测目标状态、延迟与异常排查建议：\n${(monitors || []).map((m) => `- ${m.name} (${m.url})：状态 ${m.last_status || '未检'}，延迟 ${m.last_latency_ms ?? '-'}ms`).join('\n') || '暂无目标'}`);
+    };
     document.getElementById('btn-mon-checkall').onclick = async () => {
       const r = await api('/api/admin/monitors/check-all', { method: 'POST' });
       const okCount = (r.results || []).filter((x) => x.up).length;
@@ -2391,7 +2407,8 @@
       <div class="card" style="padding:14px;margin-bottom:14px;">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
           <h3 style="margin:0;">评论审核（${comments.length}）</h3>
-          <div style="display:flex;gap:6px;">
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button type="button" class="btn small" id="btn-cm-ai">🤖 AI 总结/审核</button>
             <button type="button" class="btn small" data-bulk-cm="comments:pending">清空待审</button>
             <button type="button" class="btn small" data-bulk-cm="comments:all" style="color:#ef4444;">一键清空</button>
           </div>
@@ -2432,6 +2449,10 @@
             </div>
           </div>`).join('')}
       </div>`;
+    document.getElementById('btn-cm-ai').onclick = () => {
+      const sample = (comments || []).slice(0, 15).map((c) => `- [${c.status}] ${c.nickname} 评《${c.post_title}》：${c.content}`).join('\n');
+      openAiModal('评论审核与读者反馈总结', `请帮我检查以下最新评论是否包含垃圾广告/风险内容，总结读者关注点并给出回复建议：\n${sample || '暂无评论'}`);
+    };
     document.getElementById('lk-form').onsubmit = async (e) => {
       e.preventDefault();
       const fd = new FormData(e.target);
