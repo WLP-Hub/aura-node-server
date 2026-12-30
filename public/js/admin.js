@@ -162,13 +162,21 @@
           </div>
           <nav class="admin-side-nav" aria-label="后台导航">
             ${NAV_GROUPS.map((g) => `
-              <div class="admin-nav-group">
-                <div class="admin-nav-group-title">${g.icon} ${esc(g.label)}</div>
-                ${g.items.map(([id, lbl]) => `
-                  <button type="button" class="admin-nav-item" data-subtab="${id}">
-                    <span class="admin-nav-dot"></span>
-                    <span>${esc(lbl)}</span>
-                  </button>`).join('')}
+              <div class="admin-nav-group ${g.id === 'dashboard' ? 'is-open' : ''}" data-nav-group="${g.id}">
+                <button type="button" class="admin-nav-group-btn" data-toggle-group="${g.id}">
+                  <span style="display:inline-flex;align-items:center;gap:8px;min-width:0;">
+                    <span>${g.icon}</span>
+                    <span>${esc(g.label)}</span>
+                  </span>
+                  <span class="admin-nav-chevron">▸</span>
+                </button>
+                <div class="admin-nav-sublist">
+                  ${g.items.map(([id, lbl]) => `
+                    <button type="button" class="admin-nav-item" data-subtab="${id}">
+                      <span class="admin-nav-dot"></span>
+                      <span>${esc(lbl)}</span>
+                    </button>`).join('')}
+                </div>
               </div>`).join('')}
           </nav>
           <div class="admin-side-footer">
@@ -210,6 +218,21 @@
     if (toggleBtn) toggleBtn.onclick = () => layout.classList.toggle('side-open');
     if (mask) mask.onclick = closeDrawer;
 
+    root.querySelectorAll('[data-toggle-group]').forEach((gbtn) => {
+      gbtn.addEventListener('click', () => {
+        const gid = gbtn.dataset.toggleGroup;
+        const group = NAV_GROUPS.find((x) => x.id === gid);
+        const wrap = root.querySelector(`[data-nav-group="${gid}"]`);
+        if (!wrap) return;
+        // 若该分组只有 1 个子项，点击直接跳转
+        if (group && group.items.length === 1) {
+          closeDrawer();
+          switchTab(group.items[0][0]);
+          return;
+        }
+        wrap.classList.toggle('is-open');
+      });
+    });
     root.querySelectorAll('.admin-nav-item[data-subtab]').forEach((btn) => {
       btn.addEventListener('click', () => {
         closeDrawer();
@@ -268,6 +291,10 @@
     const activeItem = grp.items.find(([id]) => id === tab);
     root.querySelectorAll('.admin-nav-item[data-subtab]').forEach((b) => {
       b.classList.toggle('active', b.dataset.subtab === tab);
+    });
+    root.querySelectorAll('[data-nav-group]').forEach((gw) => {
+      if (gw.dataset.navGroup === grp.id) gw.classList.add('is-open');
+      gw.classList.toggle('has-active', gw.dataset.navGroup === grp.id);
     });
     const bc = document.getElementById('admin-breadcrumb');
     if (bc) {

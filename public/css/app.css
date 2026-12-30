@@ -1245,3 +1245,64 @@ table td .badge {
     z-index: 70;
   }
 }
+
+/* 二级可折叠手风琴侧边栏样式 */
+.admin-side-brand,
+.admin-side-footer {
+  flex-shrink: 0;
+}
+.admin-nav-group {
+  display: grid;
+  gap: 2px;
+}
+.admin-nav-group-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 0;
+  background: transparent;
+  color: var(--fg);
+  font-size: 13px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.14s, color 0.14s;
+}
+.admin-nav-group-btn:hover {
+  background: var(--accent-weak);
+  color: var(--accent);
+}
+.admin-nav-group.has-active > .admin-nav-group-btn {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent-weak) 75%, transparent);
+}
+.admin-nav-chevron {
+  font-size: 11px;
+  opacity: 0.6;
+  transition: transform 0.18s ease;
+}
+.admin-nav-group.is-open > .admin-nav-group-btn .admin-nav-chevron {
+  transform: rotate(90deg);
+  opacity: 1;
+}
+.admin-nav-sublist {
+  display: none;
+  padding: 2px 0 4px 12px;
+  margin-left: 12px;
+  border-left: 1px solid var(--border);
+  gap: 2px;
+}
+.admin-nav-group.is-open > .admin-nav-sublist {
+  display: grid;
+}
+.admin-nav-sublist .admin-nav-item {
+  padding: 6px 10px;
+  font-size: 12.5px;
+}
+.admin-side-nav {
+  scrollbar-width: thin;
+}
