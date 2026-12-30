@@ -278,13 +278,27 @@
           </div>
         </div>
         <div class="card" style="padding:14px;">
-          <h3 style="margin:0 0 10px;">系统运行状态</h3>
-          <div class="small" style="display:grid;gap:6px;">
-            <div>运行时间：<strong>${esc(st.uptimeText || `${st.uptimeSec || 0}s`)}</strong></div>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+            <h3 style="margin:0;">系统运行状态</h3>
+            <span class="badge small">v${esc(st.version || '2.1.0')}</span>
+          </div>
+          <div class="small" style="display:grid;gap:7px;">
+            <div>主机 / 容器：<strong>${esc(st.hostname || '-')}</strong> · 平台：<strong>${esc(st.platform || '-')}</strong></div>
+            <div>运行时长：<strong>${esc(st.uptimeText || `${st.uptimeSec || 0}s`)}</strong> · Node：<strong>${esc(st.nodeVersion || '-')}</strong></div>
             <div>CPU 负载：<strong>${esc((st.loadAvg || []).join(' / ') || '-')}</strong>（${esc(st.cpus || '-')} 核）</div>
-            <div>系统内存：<strong>${esc(st.memory?.systemUsedPct ?? '-')}%</strong>（总 ${esc(st.memory?.systemTotalMB ?? '-')} MB）</div>
-            <div>数据库体积：<strong>${fmtBytes(Math.round((st.storage?.dbSizeKB || 0) * 1024))}</strong></div>
-            <div>Node 版本：<strong>${esc(st.nodeVersion || '-')}</strong> · 平台：<strong>${esc(st.platform || '-')}</strong></div>
+            <div>
+              <div style="display:flex;justify-content:space-between;"><span>系统内存</span><strong>${esc(st.memory?.systemUsedPct ?? '-')}%（总 ${esc(st.memory?.systemTotalMB ?? '-')} MB）</strong></div>
+              <div style="height:6px;background:rgba(148,163,184,.2);border-radius:3px;overflow:hidden;margin-top:3px;"><div style="height:100%;width:${Math.min(100, Number(st.memory?.systemUsedPct || 0))}%;background:#7680f9;"></div></div>
+            </div>
+            <div>Node 进程：RSS <strong>${esc(st.memory?.rssMB ?? '-')} MB</strong> · Heap <strong>${esc(st.memory?.heapUsedMB ?? '-')} MB</strong></div>
+            ${st.disk?.totalGB ? `
+            <div>
+              <div style="display:flex;justify-content:space-between;"><span>磁盘空间</span><strong>${esc(st.disk.usedPct)}%（可用 ${esc(st.disk.freeGB)} / ${esc(st.disk.totalGB)} GB）</strong></div>
+              <div style="height:6px;background:rgba(148,163,184,.2);border-radius:3px;overflow:hidden;margin-top:3px;"><div style="height:100%;width:${Math.min(100, Number(st.disk.usedPct || 0))}%;background:${st.disk.usedPct > 85 ? '#ef4444' : '#10b981'};"></div></div>
+            </div>` : ''}
+            <div>存储占用：DB <strong>${fmtBytes(Math.round((st.storage?.dbSizeKB || 0) * 1024))}</strong> · 上传 <strong>${esc(st.storage?.uploadsSizeMB ?? 0)} MB</strong> · 日志 <strong>${esc(st.storage?.logsSizeMB ?? 0)} MB</strong> · 备份 <strong>${esc(st.storage?.backupsSizeMB ?? 0)} MB</strong></div>
+            <div>实时流量：今日 UV <strong>${esc(st.traffic?.uv ?? 0)}</strong> · 平均耗时 <strong>${esc(st.traffic?.avgLatencyMs ?? 0)} ms</strong> · RPM <strong>${esc(st.traffic?.rpm ?? 0)}</strong>（QPS <strong>${esc(st.traffic?.qps ?? 0)}</strong>）</div>
+            <div>今日异常：4xx <strong>${esc(st.traffic?.err4xx ?? 0)}</strong> · 5xx <strong style="color:${(st.traffic?.err5xx || 0) > 0 ? '#ef4444' : 'inherit'};">${esc(st.traffic?.err5xx ?? 0)}</strong> · 审计失败 <strong>${esc(st.content?.todayAuditFailures ?? 0)}</strong></div>
           </div>
         </div>
       </div>

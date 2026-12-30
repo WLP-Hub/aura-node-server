@@ -104,14 +104,38 @@ export function getSystemStatus() {
 
   const cutoff = Date.now() - 60000;
   const rpm = recentTimestamps.filter((t) => t >= cutoff).length;
+  const upSec = Math.floor((Date.now() - STARTED_AT) / 1000);
+  const upD = Math.floor(upSec / 86400);
+  const upH = Math.floor((upSec % 86400) / 3600);
+  const upM = Math.floor((upSec % 3600) / 60);
+  const upS = upSec % 60;
+  const uptimeText = `${upD ? upD + '天 ' : ''}${upH ? upH + '时 ' : ''}${upM ? upM + '分 ' : ''}${upS}秒`;
+
+  let disk = { totalGB: 0, freeGB: 0, usedPct: 0 };
+  try {
+    const sf = fs.statfsSync(CONFIG.dirs.data);
+    const total = Number(sf.blocks) * Number(sf.bsize);
+    const free = Number(sf.bavail) * Number(sf.bsize);
+    if (total > 0) {
+      disk = {
+        totalGB: Number((total / 1073741824).toFixed(1)),
+        freeGB: Number((free / 1073741824).toFixed(1)),
+        usedPct: Number((((total - free) / total) * 100).toFixed(1)),
+      };
+    }
+  } catch {
+    // ignore
+  }
 
   return {
     ok: true,
-    version: '1.0.0',
-    uptimeSec: Math.floor((Date.now() - STARTED_AT) / 1000),
+    version: '2.1.0',
+    uptimeSec: upSec,
+    uptimeText,
     nodeVersion: process.version,
     platform: `${os.platform()} ${os.arch()}`,
     hostname: os.hostname(),
+    disk,
     cpus: os.cpus().length,
     loadAvg: os.loadavg().map((n) => Number(n.toFixed(2))),
     memory: {
