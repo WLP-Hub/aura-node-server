@@ -45,6 +45,7 @@ import { AI_TOOL_DEFS, executeAiTool, getAutonomyMode, runAIOpsAgent } from './s
 import { IGNORE_IMPORT_DIRS, fallbackClassifyPost, resolveFolderRule } from './services/importRules.mjs';
 import { COMPOSE_TEMPLATES, buildKnowledgeGraph, checkSpamContent, checkSslCert, generatePostQuiz, getWeeklyTrendReport } from './services/v29.mjs';
 import { buildSearchSnippet, computeLineDiff } from './services/v30.mjs';
+import { buildZipBuffer } from './services/zip.mjs';
 import { sendWebhook } from './services/webhook.mjs';
 import { getDashboardStats } from './services/stats.mjs';
 import { generateAndSaveReport, startScheduler, stopScheduler } from './services/scheduler.mjs';
@@ -1963,7 +1964,61 @@ async function handleRequest(req, res) {
         return finishLog();
       }
 
-      // 2) 按目录结构树导出全站文章 JSON（支持对称双向迁移）
+      // 2) 全站文章打包导出为标准 UTF-8 ZIP（按 分类/专栏/序号-标题.md 目录结构，解压即用）
+      if (method === 'GET' && pathname === '/api/admin/posts/export-zip') {
+        const rows = db.prepare(`
+          SELECT p.id, p.slug, p.title, p.summary, p.content_md, p.series_order, p.status, p.created_at,
+                 c.name AS category_name, s.name AS series_name
+          FROM posts p
+          LEFT JOIN categories c ON c.id = p.category_id
+          LEFT JOIN series s ON s.id = p.series_id
+          WHERE (p.deleted_at IS NULL OR p.deleted_at = '')
+          ORDER BY c.name ASC, s.name ASC, p.series_order ASC, p.id ASC
+        `).all();
+        const safeSeg = (s) => String(s || '').replace(/[\\/:*?"<>|]/g, '_').trim();
+        const usedPaths = new Set();
+        const entries = rows.map((r) => {
+          const cat = safeSeg(r.category_name || '未分类');
+          const ser = r.series_name ? `${safeSeg(r.series_name)}/` : '';
+          const ord = r.series_order !== null && r.series_order !== undefined && r.series_order !== 0
+            ? `${String(r.series_order).padStart(2, '0')}-`
+            : '';
+          let rel = `${cat}/${ser}${ord}${safeSeg(r.title || `post-${r.id}`)}.md`;
+          if (usedPaths.has(rel)) {
+            rel = `${cat}/${ser}${ord}${safeSeg(r.title || 'post')}-${r.id}.md`;
+          }
+          usedPaths.add(rel);
+          const tags = getPostTags(r.id).map((t) => t.name);
+          const fm = [
+            '---',
+            `title: "${String(r.title || '').replace(/"/g, '\\"')}"`,
+            `slug: "${String(r.slug || '')}"`,
+            r.category_name ? `category: "${String(r.category_name).replace(/"/g, '\\"')}"` : '',
+            r.series_name ? `series: "${String(r.series_name).replace(/"/g, '\\"')}"` : '',
+            `order: ${Number(r.series_order) || 0}`,
+            `status: "${r.status || 'published'}"`,
+            `date: "${r.created_at || ''}"`,
+            tags.length ? `tags: [${tags.map((t) => `"${String(t).replace(/"/g, '\\"')}"`).join(', ')}]` : '',
+            r.summary ? `summary: "${String(r.summary).replace(/\n/g, ' ').replace(/"/g, '\\"')}"` : '',
+            '---',
+            '',
+          ].filter(Boolean).join('\n');
+          return { path: rel, content: `${fm}\n${r.content_md || ''}` };
+        });
+        const zipBuf = buildZipBuffer(entries);
+        const zipName = `aura-blog-${localDateKey()}.zip`;
+        res.writeHead(200, {
+          'Content-Type': 'application/zip',
+          'Content-Disposition': `attachment; filename="${zipName}"`,
+          'Content-Length': zipBuf.length,
+        });
+        res.end(zipBuf);
+        bytesSent = zipBuf.length;
+        recordAuditLog({ operator: user.username, module: 'posts', action: 'export_zip', detail: { count: entries.length, bytes: zipBuf.length }, ip });
+        return finishLog();
+      }
+
+      // 兼容旧路径：目录树 JSON 导出
       if (method === 'GET' && pathname === '/api/admin/posts/export-tree') {
         const rows = db.prepare(`
           SELECT p.slug, p.title, p.summary, p.content_md, p.series_order, p.status, c.name AS category_name, s.name AS series_name
@@ -2631,9 +2686,12 @@ async function handleRequest(req, res) {
         }
         if (method === 'GET' && sub === 'export') {
           const tags = getPostTags(postId).map((t) => t.name);
-          const md = `---\ntitle: "${existing.title.replace(/"/g, '\\"')}"\nslug: "${existing.slug}"\ndate: "${existing.created_at}"\ntags: [${tags.map((t) => `"${t}"`).join(', ')}]\nsummary: "${(existing.summary || '').replace(/"/g, '\\"')}"\n---\n\n${existing.content_md}`;
+          const md = `---\ntitle: "${String(existing.title || '').replace(/"/g, '\\"')}"\nslug: "${existing.slug}"\ndate: "${existing.created_at}"\ntags: [${tags.map((t) => `"${String(t).replace(/"/g, '\\"')}"`).join(', ')}]\nsummary: "${String(existing.summary || '').replace(/\n/g, ' ').replace(/"/g, '\\"')}"\n---\n\n${existing.content_md || ''}`;
+          const rawName = `${String(existing.title || existing.slug || `post-${existing.id}`).replace(/[\\/:*?"<>|]/g, '_')}.md`;
+          const asciiName = `post-${existing.id}.md`;
+          const utf8Name = encodeURIComponent(rawName);
           bytesSent = sendText(res, 200, md, 'text/markdown; charset=utf-8', {
-            'Content-Disposition': `attachment; filename="${existing.slug}.md"`,
+            'Content-Disposition': `attachment; filename="${asciiName}"; filename*=UTF-8''${utf8Name}`,
           });
           return finishLog();
         }

@@ -1220,8 +1220,7 @@
           <input type="file" id="folder-md-input" webkitdirectory directory multiple hidden />
           <button class="btn small" id="btn-batch-import">批量导入 .md</button>
           <input type="file" id="batch-md-input" accept=".md,.markdown" multiple hidden />
-          <a class="btn small" href="/api/admin/posts/export-tree">目录树导出</a>
-          <a class="btn small" href="/api/admin/posts/export-all">全站导出 JSON</a>
+          <a class="btn small" href="/api/admin/posts/export-zip">📦 导出全部 (ZIP)</a>
           <button class="btn small" id="btn-open-trash">🗑️ 回收站</button>
           ${cntDraft > 0 ? `<button class="btn small" id="btn-clear-drafts" style="color:#ef4444;">清空草稿 (${cntDraft})</button>` : ''}
         </div>
