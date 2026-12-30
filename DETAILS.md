@@ -52,3 +52,4 @@
 5. **一致性热备份与安全恢复**：通过 SQLite `VACUUM INTO` 在线快照避免锁表；恢复前强制生成 `pre-restore-*.db` 备份并清理 `-wal`/`-shm` 后原子替换。
 6. **路径防穿越（`safeJoin`）**：所有静态资源、上传图片、备份下载与孤儿清理操作均经 `path.resolve` 前缀断言。
 7. **HTTP 局域网兼容复制（`window.auraCopy`）**：在 `https`/`localhost` 优先使用 `navigator.clipboard`，在 `http://<IP>` 非安全上下文下自动降级为隐藏 `textarea` + `document.execCommand('copy')`，保证全站复制按钮在所有环境可用。
+8. **详细结构化访问日志（对齐 Nginx JSON / OpenTelemetry 语义）**：`access_logs` 自动平滑迁移并采集 `request_id`（同步写入响应头 `X-Request-Id`）、`host`、`protocol`、`ip`、`xff`、`method`、`path`、`query`、`url`、`status`、`bytes`、`latency_ms`、`content_type`、`referer`、`accept_lang`、`browser`、`os`、`client_type`、`ua`；后台支持查看完整 JSON 详情并导出 CSV/JSON。

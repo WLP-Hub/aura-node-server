@@ -402,7 +402,31 @@ export function initDB() {
   }
 
   dbInstance = db;
+  ensureAccessLogColumns(db);
   return db;
+}
+
+/** 平滑迁移：为已存在的 access_logs 表补齐详细可观测字段 */
+function ensureAccessLogColumns(db) {
+  const existing = new Set(db.prepare('PRAGMA table_info(access_logs)').all().map((c) => c.name));
+  const extraCols = [
+    ['request_id', "TEXT DEFAULT '-'"],
+    ['host', "TEXT DEFAULT '-'"],
+    ['protocol', "TEXT DEFAULT 'HTTP/1.1'"],
+    ['path', "TEXT DEFAULT '/'"],
+    ['query', "TEXT DEFAULT ''"],
+    ['xff', "TEXT DEFAULT '-'"],
+    ['accept_lang', "TEXT DEFAULT '-'"],
+    ['content_type', "TEXT DEFAULT '-'"],
+    ['browser', "TEXT DEFAULT '未知'"],
+    ['os', "TEXT DEFAULT '未知'"],
+    ['client_type', "TEXT DEFAULT 'Browser'"],
+  ];
+  for (const [col, def] of extraCols) {
+    if (!existing.has(col)) {
+      db.exec(`ALTER TABLE access_logs ADD COLUMN ${col} ${def};`);
+    }
+  }
 }
 
 export function getDB() {
@@ -606,27 +630,47 @@ export function getPostTags(postId) {
     .all(postId);
 }
 
-/** 写入访问日志（SQLite + 按日 JSONL 文件双写） */
+/** 写入详细结构化访问日志（SQLite + 按日 JSONL 文件双写，对齐 Nginx/OTel 规范） */
 export function recordAccessLog(entry) {
   try {
     const db = getDB();
     const date = new Date();
     const time = localISO(date);
     const dateKey = localDateKey(date);
+    const row = {
+      time,
+      date_key: dateKey,
+      request_id: entry.requestId || '-',
+      host: entry.host || '-',
+      protocol: entry.protocol || 'HTTP/1.1',
+      ip: entry.ip,
+      xff: entry.xff || '-',
+      method: entry.method,
+      path: entry.path || '/',
+      query: entry.query || '',
+      url: entry.url,
+      status: entry.status,
+      bytes: entry.bytes || 0,
+      latency_ms: entry.latencyMs || 0,
+      content_type: entry.contentType || '-',
+      referer: entry.referer || '-',
+      accept_lang: entry.acceptLang || '-',
+      browser: entry.browser || '未知',
+      os: entry.os || '未知',
+      client_type: entry.clientType || 'Browser',
+      ua: entry.ua || '-',
+    };
     db.prepare(`
-      INSERT INTO access_logs (time, date_key, ip, method, url, status, bytes, latency_ms, referer, ua)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO access_logs (
+        time, date_key, request_id, host, protocol, ip, xff, method, path, query, url,
+        status, bytes, latency_ms, content_type, referer, accept_lang, browser, os, client_type, ua
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
-      time, dateKey, entry.ip, entry.method, entry.url,
-      entry.status, entry.bytes || 0, entry.latencyMs || 0,
-      entry.referer || '-', entry.ua || '-'
+      row.time, row.date_key, row.request_id, row.host, row.protocol, row.ip, row.xff,
+      row.method, row.path, row.query, row.url, row.status, row.bytes, row.latency_ms,
+      row.content_type, row.referer, row.accept_lang, row.browser, row.os, row.client_type, row.ua
     );
-    const line = JSON.stringify({
-      time, ip: entry.ip, method: entry.method, url: entry.url,
-      status: entry.status, bytes: entry.bytes || 0, latency_ms: entry.latencyMs || 0,
-      referer: entry.referer || '-', ua: entry.ua || '-',
-    });
-    fs.appendFile(path.join(CONFIG.dirs.logs, `access-${dateKey}.jsonl`), line + '\n', () => {});
+    fs.appendFile(path.join(CONFIG.dirs.logs, `access-${dateKey}.jsonl`), JSON.stringify(row) + '\n', () => {});
   } catch (err) {
     console.error('[access-log] 写入失败:', err.message);
   }

@@ -285,17 +285,52 @@ function formatCookie(name, value, maxAgeSec, httpOnly = true) {
   return parts.join('; ');
 }
 
+/** 轻量零依赖 User-Agent 解析 */
+function parseUserAgent(ua) {
+  const s = String(ua || '');
+  const low = s.toLowerCase();
+  let browser = '未知';
+  if (/edg\//i.test(s)) browser = 'Edge';
+  else if (/chrome\//i.test(s)) browser = 'Chrome';
+  else if (/firefox\//i.test(s)) browser = 'Firefox';
+  else if (/safari\//i.test(s) && !/chrome\//i.test(s)) browser = 'Safari';
+  else if (/curl/i.test(s)) browser = 'curl';
+  else if (/python|axios|fetch|go-http|wget|powershell/i.test(low)) browser = 'Script';
+  else if (/bot|spider|crawl|slurp/i.test(low)) browser = 'Bot';
+
+  let os = '未知';
+  if (/windows/i.test(s)) os = 'Windows';
+  else if (/android/i.test(s)) os = 'Android';
+  else if (/iphone|ipad|ios/i.test(s)) os = 'iOS';
+  else if (/mac os x|macintosh/i.test(s)) os = 'macOS';
+  else if (/linux/i.test(s)) os = 'Linux';
+
+  let clientType = 'Browser';
+  if (browser === 'Bot') clientType = 'Bot';
+  else if (browser === 'curl' || browser === 'Script') clientType = 'API/CLI';
+  else if (/mobile|android|iphone/i.test(low)) clientType = 'Mobile';
+
+  return { browser, os, clientType };
+}
+
 /** 路由主处理函数 */
 async function handleRequest(req, res) {
   const start = Date.now();
+  const requestId = `req-${crypto.randomBytes(6).toString('hex')}`;
   const ip = getClientIP(req);
+  const host = String(req.headers.host || '-');
+  const xff = String(req.headers['x-forwarded-for'] || '-').slice(0, 200);
+  const acceptLang = String(req.headers['accept-language'] || '-').split(',')[0].slice(0, 32);
   const method = (req.method || 'GET').toUpperCase();
   const parsedUrl = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
   const pathname = parsedUrl.pathname;
-  const referer = String(req.headers.referer || '-');
-  const ua = String(req.headers['user-agent'] || '-');
+  const queryStr = parsedUrl.search || '';
+  const referer = String(req.headers.referer || '-').slice(0, 300);
+  const ua = String(req.headers['user-agent'] || '-').slice(0, 400);
+  const { browser, os, clientType } = parseUserAgent(ua);
 
-  // 统一安全响应头
+  // 统一安全响应头与链路追踪 ID
+  res.setHeader('X-Request-Id', requestId);
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'SAMEORIGIN');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
@@ -314,20 +349,32 @@ async function handleRequest(req, res) {
   const finishLog = () => {
     const isStaticAsset = /\.(css|js|mjs|svg|png|jpg|jpeg|gif|webp|ico|woff2)$/i.test(pathname);
     if (isStaticAsset && statusCode < 400) return;
+    const ct = String(res.getHeader('content-type') || '-').split(';')[0].trim();
     recordAccessLog({
+      requestId,
+      host,
+      protocol: `HTTP/${req.httpVersion || '1.1'}`,
       ip,
+      xff,
       method,
-      url: pathname + (parsedUrl.search || ''),
+      path: pathname,
+      query: queryStr,
+      url: pathname + queryStr,
       status: statusCode,
       bytes: bytesSent,
       latencyMs: Date.now() - start,
+      contentType: ct || '-',
       referer,
+      acceptLang,
+      browser,
+      os,
+      clientType,
       ua,
     });
     if (statusCode >= 500 && pathname !== '/api/admin/webhook/test') {
       sendWebhook({
         title: `服务端 5xx 告警 (${statusCode})`,
-        content: `路径: ${method} ${pathname}\nIP: ${ip}\n耗时: ${Date.now() - start}ms`,
+        content: `RequestId: ${requestId}\n路径: ${method} ${pathname}\nIP: ${ip}\n耗时: ${Date.now() - start}ms`,
         level: 'error',
       }).catch(() => {});
     }
