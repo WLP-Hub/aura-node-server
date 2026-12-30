@@ -1030,7 +1030,12 @@ async function handleRequest(req, res) {
         const isStart = pathname.endsWith('/start');
         const composeFile = path.join(CONFIG.dirs.root, 'monitoring', 'docker-compose.monitoring.yml');
         if (!fs.existsSync(composeFile)) {
-          bytesSent = sendJson(res, 400, { ok: false, error: '未找到 monitoring/docker-compose.monitoring.yml' });
+          bytesSent = sendJson(res, 200, {
+            ok: false,
+            requiresHost: true,
+            command: isStart ? 'cd /opt/aura-node-server && ./ops.sh mon-up' : 'cd /opt/aura-node-server && ./ops.sh mon-down',
+            message: '请在宿主机终端执行以下命令启动/停止监控栈：',
+          });
           return finishLog();
         }
         const args = ['compose', '-f', composeFile, ...(isStart ? ['up', '-d'] : ['down'])];

@@ -17,6 +17,7 @@ RUN apk add --no-cache tzdata && \
 COPY package.json ./
 COPY src ./src
 COPY public ./public
+COPY monitoring ./monitoring
 
 # 创建持久化目录并切换到非 root 用户 node
 RUN mkdir -p /app/data/db /app/data/uploads /app/data/logs /app/data/backups && \
