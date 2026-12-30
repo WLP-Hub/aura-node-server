@@ -69,3 +69,7 @@
     - 新增 `ai_token_usage` 表记录每次外部 LLM 调用的 `prompt_tokens`、`completion_tokens`、`total_tokens`、`provider`、`model`、`feature`、`latency_ms`（若厂商未返回 `usage` 自动按中英文权重估算）。
     - 新增设置项 `ai.dailyTokenLimit`（默认 `100000`，`0` 表示不限制），在 `callLLM` 与 `runAIOpsAgent` 每次调用前校验当日额度，超限自动拦截并无缝降级为内置离线规则引擎。
     - 新增接口 `GET /api/admin/ai/usage` 并在 `PATCH /api/admin/ai/policy` 中支持实时修改 `dailyTokenLimit`；后台 `AI 智能中心` 新增用量进度条、调用明细与近 7 天趋势。
+13. **多级文件夹批量导入博客（`import-batch` 增强）**：
+    - 支持通过浏览器 `webkitdirectory` 选择整个多级文件夹（自动跳过 `.git`、`node_modules`、`.obsidian`、`.trash`、`__MACOSX` 及非 `.md`/`.markdown` 文件）。
+    - 自动映射规则：1 级子文件夹 → 分类（`categories`），2 级及以上子文件夹 → 专栏（`series`），文件名数字前缀（如 `01-`、`02_`）→ `series_order` 排序号；Frontmatter 字段优先级高于目录推断。
+    - 前端提供可视化导入预览弹窗，支持切换 `按文件夹映射`、`忽略最外层根目录`、`存为草稿/立即发布` 与同名策略（`rename` / `skip` / `overwrite`），并按 40 篇分批上传（单次支持最多 300 篇）。

@@ -1905,7 +1905,7 @@ async function handleRequest(req, res) {
         return finishLog();
       }
 
-      // 批量导入 Markdown 与全站导出
+      // 批量导入 Markdown（支持多级文件夹映射分类/专栏、数字前缀排序、重复策略）与全站导出
       if (method === 'POST' && pathname === '/api/admin/posts/import-batch') {
         const body = await readJsonBody(req);
         const items = Array.isArray(body.files) ? body.files : [];
@@ -1913,41 +1913,145 @@ async function handleRequest(req, res) {
           bytesSent = sendJson(res, 400, { error: '未提供待导入文件' });
           return finishLog();
         }
+        const mapFolders = body.mapFolders !== false;
+        const dupStrategy = ['skip', 'overwrite', 'rename'].includes(body.duplicateStrategy) ? body.duplicateStrategy : 'rename';
+        const publishImmediately = Boolean(body.publishImmediately);
+        const stripOrderPrefix = (name) => String(name || '').replace(/^\d{1,3}[\s._-]+/, '').trim();
+        const extractOrderPrefix = (name) => {
+          const m = String(name || '').match(/^(\d{1,3})[\s._-]+/);
+          return m ? Number(m[1]) : 0;
+        };
+        const ensureCategory = (catName) => {
+          const name = String(catName || '').trim();
+          if (!name) return null;
+          const existing = db.prepare('SELECT id FROM categories WHERE name = ?').get(name);
+          if (existing) return existing.id;
+          let cSlug = slugify(name);
+          if (db.prepare('SELECT id FROM categories WHERE slug = ?').get(cSlug)) {
+            cSlug = `${cSlug}-${Date.now().toString(36).slice(-4)}`;
+          }
+          const info = db.prepare('INSERT INTO categories (name, slug, description) VALUES (?, ?, ?)').run(name, cSlug, '');
+          return Number(info.lastInsertRowid);
+        };
+        const ensureSeries = (seriesName) => {
+          const name = String(seriesName || '').trim();
+          if (!name) return null;
+          const existing = db.prepare('SELECT id FROM series WHERE name = ?').get(name);
+          if (existing) return existing.id;
+          let sSlug = slugify(name);
+          if (db.prepare('SELECT id FROM series WHERE slug = ?').get(sSlug)) {
+            sSlug = `${sSlug}-${Date.now().toString(36).slice(-4)}`;
+          }
+          const info = db.prepare('INSERT INTO series (name, slug, description) VALUES (?, ?, ?)').run(name, sSlug, '');
+          return Number(info.lastInsertRowid);
+        };
+
         const imported = [];
+        const updated = [];
+        const skipped = [];
+        const createdCategories = new Set();
+        const createdSeries = new Set();
         const now = localISO();
-        for (const it of items.slice(0, 100)) {
+        const ignoreDirs = new Set(['.git', 'node_modules', '.obsidian', '.trash', '__macosx', '.vscode']);
+
+        for (const it of items.slice(0, 300)) {
+          const relPath = String(it.relativePath || it.filename || '').replace(/\\/g, '/').replace(/^\/+/, '');
+          const parts = relPath.split('/').filter(Boolean);
+          if (parts.some((p) => ignoreDirs.has(p.toLowerCase()))) continue;
+          const fileName = parts[parts.length - 1] || String(it.filename || 'import.md');
+          if (!/\.(md|markdown)$/i.test(fileName)) continue;
+
           const raw = String(it.markdown || '');
           if (!raw.trim()) continue;
           const { data: meta, body: content } = parseFrontmatter(raw);
-          const fallbackName = String(it.filename || 'import').replace(/\.md$/i, '');
-          const title = String(meta.title || fallbackName).trim();
+          const baseName = fileName.replace(/\.(md|markdown)$/i, '');
+          const cleanBase = stripOrderPrefix(baseName) || baseName;
+          const title = String(meta.title || cleanBase).trim();
+          const seriesOrder = Number(meta.order || meta.series_order) || extractOrderPrefix(baseName);
+
+          // 目录解析：去掉最外层用户所选的根文件夹（若路径 >= 2 段且来自 webkitRelativePath）
+          let dirParts = parts.slice(0, -1);
+          if (body.stripRootFolder !== false && dirParts.length >= 1) {
+            dirParts = dirParts.slice(1);
+          }
+
+          let catName = '';
+          let seriesName = '';
+          if (meta.categories || meta.category) {
+            catName = String(Array.isArray(meta.categories) ? meta.categories[0] : (meta.categories || meta.category)).trim();
+          } else if (mapFolders && dirParts.length >= 1) {
+            catName = stripOrderPrefix(dirParts[0]) || dirParts[0];
+          }
+          if (meta.series) {
+            seriesName = String(Array.isArray(meta.series) ? meta.series[0] : meta.series).trim();
+          } else if (mapFolders && dirParts.length >= 2) {
+            seriesName = dirParts.slice(1).map((d) => stripOrderPrefix(d) || d).join(' / ');
+          }
+
+          const catExisted = catName ? Boolean(db.prepare('SELECT id FROM categories WHERE name = ?').get(catName)) : true;
+          const serExisted = seriesName ? Boolean(db.prepare('SELECT id FROM series WHERE name = ?').get(seriesName)) : true;
+          const categoryId = catName ? ensureCategory(catName) : null;
+          const seriesId = seriesName ? ensureSeries(seriesName) : null;
+          if (catName && !catExisted) createdCategories.add(catName);
+          if (seriesName && !serExisted) createdSeries.add(seriesName);
+
           let slug = slugify(meta.slug || title);
-          if (db.prepare('SELECT id FROM posts WHERE slug = ?').get(slug)) {
+          if (!slug) slug = `post-${Date.now().toString(36).slice(-5)}-${imported.length}`;
+          const existingPost = db.prepare('SELECT id FROM posts WHERE slug = ?').get(slug);
+          const summary = String(meta.description || meta.summary || extractSummary(content));
+          const tags = Array.isArray(meta.tags)
+            ? meta.tags
+            : typeof meta.tags === 'string'
+              ? meta.tags.split(/[,，]/).map((t) => t.trim()).filter(Boolean)
+              : [];
+          // 若 Frontmatter 未写标签且有子目录，自动补充最内层目录名作为标签
+          if (!tags.length && mapFolders && dirParts.length >= 1) {
+            const innerTag = stripOrderPrefix(dirParts[dirParts.length - 1]) || dirParts[dirParts.length - 1];
+            if (innerTag) tags.push(innerTag);
+          }
+
+          if (existingPost) {
+            if (dupStrategy === 'skip') {
+              skipped.push({ slug, title, path: relPath });
+              continue;
+            }
+            if (dupStrategy === 'overwrite') {
+              db.prepare(
+                'UPDATE posts SET title = ?, summary = ?, content_md = ?, category_id = ?, series_id = ?, series_order = ?, status = ?, updated_at = ? WHERE id = ?'
+              ).run(title, summary, content, categoryId, seriesId, seriesOrder, publishImmediately ? 'published' : 'draft', now, existingPost.id);
+              setPostTags(existingPost.id, tags);
+              updated.push({ id: existingPost.id, slug, title, category: catName, series: seriesName });
+              continue;
+            }
             slug = `${slug}-${Date.now().toString(36).slice(-4)}-${imported.length}`;
           }
-          const summary = String(meta.description || meta.summary || extractSummary(content));
-          let categoryId = null;
-          if (meta.categories || meta.category) {
-            const catName = String(Array.isArray(meta.categories) ? meta.categories[0] : (meta.categories || meta.category)).trim();
-            if (catName) {
-              const cRow = db.prepare('SELECT id FROM categories WHERE name = ?').get(catName);
-              if (cRow) categoryId = cRow.id;
-              else {
-                const cInfo = db.prepare('INSERT INTO categories (name, slug, description) VALUES (?, ?, ?)').run(catName, slugify(catName), '');
-                categoryId = Number(cInfo.lastInsertRowid);
-              }
-            }
-          }
+
+          const publishAt = meta.date ? String(meta.date).slice(0, 19).replace(' ', 'T') : null;
           const info = db
-            .prepare('INSERT INTO posts (slug, title, summary, content_md, category_id, status, author_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-            .run(slug, title, summary, content, categoryId, body.publishImmediately ? 'published' : 'draft', user.id, now, now);
+            .prepare('INSERT INTO posts (slug, title, summary, content_md, category_id, series_id, series_order, status, author_id, publish_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+            .run(slug, title, summary, content, categoryId, seriesId, seriesOrder, publishImmediately ? 'published' : 'draft', user.id, publishAt, now, now);
           const postId = Number(info.lastInsertRowid);
-          const tags = Array.isArray(meta.tags) ? meta.tags : meta.tags ? [meta.tags] : [];
           setPostTags(postId, tags);
-          imported.push({ id: postId, slug, title });
+          imported.push({ id: postId, slug, title, category: catName, series: seriesName });
         }
-        recordAuditLog({ operator: user.username, module: 'posts', action: 'import_batch', detail: { count: imported.length }, ip });
-        bytesSent = sendJson(res, 201, { ok: true, count: imported.length, imported });
+        recordAuditLog({
+          operator: user.username,
+          module: 'posts',
+          action: 'import_batch',
+          detail: { imported: imported.length, updated: updated.length, skipped: skipped.length, mapFolders, dupStrategy },
+          ip,
+        });
+        bytesSent = sendJson(res, 201, {
+          ok: true,
+          count: imported.length,
+          updatedCount: updated.length,
+          skippedCount: skipped.length,
+          createdCategories: Array.from(createdCategories),
+          createdSeries: Array.from(createdSeries),
+          imported,
+          updated,
+          skipped,
+        });
         return finishLog();
       }
 

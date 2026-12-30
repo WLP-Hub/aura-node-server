@@ -1026,6 +1026,6 @@ export function renderAdminPage({ settings }) {
     settings,
     activeNav: '/admin/',
     bodyHtml,
-    extraScript: '<script src="/js/admin.js?v=20261230w"></script>',
+    extraScript: '<script src="/js/admin.js?v=20261230x"></script>',
   });
 }

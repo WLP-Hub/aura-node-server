@@ -1197,6 +1197,8 @@
         <h3 style="margin:0;">文章管理（共 ${posts.length} 篇）</h3>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
           <button class="btn btn-primary small" id="btn-new-post">+ 新建文章</button>
+          <button class="btn small" id="btn-folder-import">📁 导入文件夹</button>
+          <input type="file" id="folder-md-input" webkitdirectory directory multiple hidden />
           <button class="btn small" id="btn-batch-import">批量导入 .md</button>
           <input type="file" id="batch-md-input" accept=".md,.markdown" multiple hidden />
           <a class="btn small" href="/api/admin/posts/export-all">全站导出 JSON</a>
@@ -1229,28 +1231,154 @@
       </div>`;
 
     document.getElementById('btn-new-post').onclick = () => openPostEditor(null);
+    const openImportPreviewModal = (rawFileList, isFolder) => {
+      const ignoreDirs = new Set(['.git', 'node_modules', '.obsidian', '.trash', '__macosx', '.vscode']);
+      const files = Array.from(rawFileList || []).filter((f) => {
+        const rel = String(f.webkitRelativePath || f.name || '').replace(/\\/g, '/');
+        if (rel.split('/').some((p) => ignoreDirs.has(p.toLowerCase()))) return false;
+        return /\.(md|markdown)$/i.test(f.name || '');
+      });
+      if (!files.length) {
+        toast('未扫描到任何 .md / .markdown 文件（已自动忽略隐藏与系统目录）', 'err');
+        return;
+      }
+      const stripOrd = (s) => String(s || '').replace(/^\d{1,3}[\s._-]+/, '').trim();
+      const getOrd = (s) => { const m = String(s || '').match(/^(\d{1,3})[\s._-]+/); return m ? Number(m[1]) : 0; };
+
+      const old = document.getElementById('aura-import-modal');
+      if (old) old.remove();
+      const modal = document.createElement('div');
+      modal.id = 'aura-import-modal';
+      modal.className = 'search-modal';
+      modal.innerHTML = `
+        <div class="search-dialog card" style="max-width:760px;text-align:left;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px;">
+            <strong class="small">${isFolder ? '📁 文件夹批量导入预览' : '📄 Markdown 批量导入预览'}（共 ${files.length} 篇）</strong>
+            <button type="button" class="btn small" id="imp-close">关闭</button>
+          </div>
+          <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center;padding:10px 12px;border-radius:10px;background:rgba(118,128,249,.07);border:1px solid rgba(118,128,249,.2);margin-bottom:10px;font-size:12.5px;">
+            <label style="display:flex;align-items:center;gap:5px;cursor:pointer;">
+              <input type="checkbox" id="imp-map-folders" ${isFolder ? 'checked' : ''} /> 文件夹自动映射分类/专栏
+            </label>
+            <label style="display:flex;align-items:center;gap:5px;cursor:pointer;">
+              <input type="checkbox" id="imp-strip-root" ${isFolder ? 'checked' : ''} /> 忽略最外层根文件夹
+            </label>
+            <label style="display:flex;align-items:center;gap:5px;">
+              <span>状态：</span>
+              <select id="imp-status" style="width:auto;padding:3px 6px;">
+                <option value="draft">存为草稿</option>
+                <option value="published">立即发布</option>
+              </select>
+            </label>
+            <label style="display:flex;align-items:center;gap:5px;">
+              <span>同名文章：</span>
+              <select id="imp-dup" style="width:auto;padding:3px 6px;">
+                <option value="rename">自动重命名</option>
+                <option value="skip">跳过已有</option>
+                <option value="overwrite">覆盖更新</option>
+              </select>
+            </label>
+          </div>
+          <div id="imp-summary" class="muted small" style="margin-bottom:8px;"></div>
+          <div id="imp-list" class="fixed-scroll-md" style="max-height:300px;font-size:12.5px;"></div>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-top:12px;gap:8px;flex-wrap:wrap;">
+            <span id="imp-progress" class="muted small">确认映射无误后点击开始导入（支持最多 300 篇，自动分批上传）。</span>
+            <button type="button" class="btn btn-primary small" id="imp-start">确认导入（${Math.min(files.length, 300)} 篇）</button>
+          </div>
+        </div>`;
+      document.body.appendChild(modal);
+      const close = () => modal.remove();
+      modal.addEventListener('click', (e) => { if (e.target === modal) close(); });
+      document.getElementById('imp-close').onclick = close;
+
+      const renderPreview = () => {
+        const mapFolders = document.getElementById('imp-map-folders').checked;
+        const stripRoot = document.getElementById('imp-strip-root').checked;
+        const cats = new Set();
+        const sers = new Set();
+        const rows = files.slice(0, 300).map((f) => {
+          const rel = String(f.webkitRelativePath || f.name || '').replace(/\\/g, '/').replace(/^\/+/, '');
+          const parts = rel.split('/').filter(Boolean);
+          const fn = parts[parts.length - 1] || f.name;
+          const ord = getOrd(fn.replace(/\.(md|markdown)$/i, ''));
+          let dirs = parts.slice(0, -1);
+          if (stripRoot && dirs.length >= 1) dirs = dirs.slice(1);
+          const cat = mapFolders && dirs.length >= 1 ? (stripOrd(dirs[0]) || dirs[0]) : '';
+          const ser = mapFolders && dirs.length >= 2 ? dirs.slice(1).map((d) => stripOrd(d) || d).join(' / ') : '';
+          if (cat) cats.add(cat);
+          if (ser) sers.add(ser);
+          return `<div style="display:flex;justify-content:space-between;gap:10px;padding:4px 0;border-bottom:1px solid rgba(148,163,184,.12);">
+            <span class="mono" style="overflow-wrap:anywhere;">${esc(rel)}</span>
+            <span class="muted" style="white-space:nowrap;">${cat ? `分类:${esc(cat)}` : '无分类'}${ser ? ` · 专栏:${esc(ser)}` : ''}${ord ? ` · #${ord}` : ''}</span>
+          </div>`;
+        });
+        document.getElementById('imp-summary').textContent = `预计识别分类 ${cats.size} 个${cats.size ? `（${Array.from(cats).slice(0, 6).join('、')}${cats.size > 6 ? '…' : ''}）` : ''}，专栏 ${sers.size} 个${sers.size ? `（${Array.from(sers).slice(0, 5).join('、')}${sers.size > 5 ? '…' : ''}）` : ''}。若文章内含 Frontmatter 则优先使用 Frontmatter 字段。`;
+        document.getElementById('imp-list').innerHTML = rows.join('');
+      };
+      renderPreview();
+      document.getElementById('imp-map-folders').onchange = renderPreview;
+      document.getElementById('imp-strip-root').onchange = renderPreview;
+
+      document.getElementById('imp-start').onclick = async () => {
+        const startBtn = document.getElementById('imp-start');
+        const prog = document.getElementById('imp-progress');
+        startBtn.disabled = true;
+        const mapFolders = document.getElementById('imp-map-folders').checked;
+        const stripRootFolder = document.getElementById('imp-strip-root').checked;
+        const publishImmediately = document.getElementById('imp-status').value === 'published';
+        const duplicateStrategy = document.getElementById('imp-dup').value;
+
+        try {
+          const targetFiles = files.slice(0, 300);
+          let totalNew = 0;
+          let totalUpd = 0;
+          let totalSkip = 0;
+          const chunkSize = 40;
+          for (let i = 0; i < targetFiles.length; i += chunkSize) {
+            const slice = targetFiles.slice(i, i + chunkSize);
+            prog.textContent = `正在导入 ${i + 1} - ${Math.min(i + slice.length, targetFiles.length)} / ${targetFiles.length}…`;
+            const payloadFiles = await Promise.all(
+              slice.map((f) => new Promise((resolve) => {
+                const r = new FileReader();
+                r.onload = () => resolve({
+                  filename: f.name,
+                  relativePath: f.webkitRelativePath || f.name,
+                  markdown: String(r.result || ''),
+                });
+                r.onerror = () => resolve({ filename: f.name, relativePath: f.webkitRelativePath || f.name, markdown: '' });
+                r.readAsText(f);
+              }))
+            );
+            const res = await api('/api/admin/posts/import-batch', {
+              method: 'POST',
+              body: JSON.stringify({ files: payloadFiles, mapFolders, stripRootFolder, publishImmediately, duplicateStrategy }),
+            });
+            totalNew += Number(res.count || 0);
+            totalUpd += Number(res.updatedCount || 0);
+            totalSkip += Number(res.skippedCount || 0);
+          }
+          close();
+          toast(`导入完成：新建 ${totalNew} 篇 · 更新 ${totalUpd} 篇 · 跳过 ${totalSkip} 篇`, 'ok');
+          switchTab('posts');
+        } catch (err) {
+          startBtn.disabled = false;
+          prog.textContent = `导入失败：${err.message}`;
+          toast(err.message, 'err');
+        }
+      };
+    };
+
+    const folderInput = document.getElementById('folder-md-input');
+    document.getElementById('btn-folder-import').onclick = () => folderInput.click();
+    folderInput.onchange = () => {
+      if (folderInput.files && folderInput.files.length) openImportPreviewModal(folderInput.files, true);
+      folderInput.value = '';
+    };
     const batchInput = document.getElementById('batch-md-input');
     document.getElementById('btn-batch-import').onclick = () => batchInput.click();
-    batchInput.onchange = async () => {
-      const files = Array.from(batchInput.files || []);
-      if (!files.length) return;
-      const payloadFiles = await Promise.all(
-        files.map((f) => new Promise((resolve) => {
-          const r = new FileReader();
-          r.onload = () => resolve({ filename: f.name, markdown: String(r.result || '') });
-          r.readAsText(f);
-        }))
-      );
-      try {
-        const res = await api('/api/admin/posts/import-batch', {
-          method: 'POST',
-          body: JSON.stringify({ files: payloadFiles, publishImmediately: false }),
-        });
-        toast(`批量导入成功：共 ${res.count} 篇草稿`, 'ok');
-        switchTab('posts');
-      } catch (err) {
-        toast(err.message, 'err');
-      }
+    batchInput.onchange = () => {
+      if (batchInput.files && batchInput.files.length) openImportPreviewModal(batchInput.files, false);
+      batchInput.value = '';
     };
     el.querySelectorAll('[data-edit]').forEach((b) => {
       b.onclick = async () => {
