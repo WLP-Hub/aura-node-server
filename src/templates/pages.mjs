@@ -45,7 +45,7 @@ export function renderLayout({ title, description = '', settings = {}, activeNav
   <link rel="alternate" type="application/rss+xml" title="${escapeHtml(siteTitle)}" href="/rss.xml" />
   <meta name="theme-color" content="#0b1020" media="(prefers-color-scheme: dark)" />
   <meta name="theme-color" content="#f4f6fb" media="(prefers-color-scheme: light)" />
-  <link rel="stylesheet" href="/css/app.css" />
+  <link rel="stylesheet" href="/css/app.css?v=20261230b" />
   <style>:root { --brand-indigo: ${escapeHtml(accent)}; }</style>
   <script>
     (function () {
@@ -61,7 +61,7 @@ export function renderLayout({ title, description = '', settings = {}, activeNav
   <header class="site-header">
     <div class="container nav-inner">
       <a href="/" class="brand">
-        <img src="/logo-mark.svg" alt="${escapeHtml(siteTitle)}" />
+        <img src="/logo-mark.svg" alt="${escapeHtml(siteTitle)}" class="brand-logo-fx" />
         <span>${escapeHtml(siteTitle.split(' ')[0] || 'AURA')} <span class="grad-text">${escapeHtml(siteTitle.split(' ').slice(1).join(' ') || 'NODE')}</span></span>
       </a>
       <nav aria-label="主导航">
@@ -756,7 +756,7 @@ export function renderToolsPage({ settings }) {
     settings,
     activeNav: '/tools/',
     bodyHtml,
-    extraScript: '<script src="/js/tools.js"></script>',
+    extraScript: '<script src="/js/tools.js?v=20261230b"></script>',
   });
 }
 
@@ -773,7 +773,7 @@ export function renderAboutPage({ settings, projects = [] }) {
 
   const bodyHtml = `
     <section class="card" style="padding:28px;margin-bottom:20px;display:flex;gap:20px;align-items:center;flex-wrap:wrap;">
-      <img src="/logo-mark.svg" alt="${escapeHtml(author)}" style="width:72px;height:72px;flex-shrink:0;" />
+      <img src="/logo-mark.svg" alt="${escapeHtml(author)}" class="brand-logo-fx hero-logo-fx" style="width:72px;height:72px;flex-shrink:0;" />
       <div style="flex:1;min-width:220px;">
         <h1 style="margin:0 0 6px;">${escapeHtml(author)}</h1>
         <p class="grad-text" style="margin:0 0 10px;font-weight:600;">${escapeHtml(headline)}</p>
@@ -892,13 +892,18 @@ export function renderGuestbookPage({ settings, entries = [] }) {
   return renderLayout({ title: '留言板', settings, activeNav: '/guestbook/', bodyHtml, extraScript });
 }
 
-/** 个人运维网址导航页 (/nav/) */
-export function renderNavPage({ settings, bookmarks = [] }) {
+/** 个人运维网址导航页 (/nav/) — 自动把 127.0.0.1/localhost 映射到当前服务器地址 */
+export function renderNavPage({ settings, bookmarks = [], publicHost = '' }) {
+  const resolveUrl = (raw) => {
+    const u = String(raw || '');
+    if (!publicHost) return u;
+    return u.replace(/^(https?:\/\/)(127\.0\.0\.1|localhost)(?=[:/]|$)/i, `$1${publicHost}`);
+  };
   const groups = {};
   for (const b of bookmarks) {
     const g = b.group_name || '常用';
     if (!groups[g]) groups[g] = [];
-    groups[g].push(b);
+    groups[g].push({ ...b, url: resolveUrl(b.url) });
   }
   const bodyHtml = `
     <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin:6px 0 16px;">
@@ -935,6 +940,6 @@ export function renderAdminPage({ settings }) {
     settings,
     activeNav: '/admin/',
     bodyHtml,
-    extraScript: '<script src="/js/admin.js"></script>',
+    extraScript: '<script src="/js/admin.js?v=20261230b"></script>',
   });
 }

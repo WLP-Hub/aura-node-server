@@ -639,7 +639,8 @@ async function handleRequest(req, res) {
 
     if (method === 'GET' && (pathname === '/nav' || pathname === '/nav/')) {
       const bookmarks = db.prepare('SELECT * FROM bookmarks ORDER BY sort_order ASC, id ASC').all();
-      bytesSent = sendHtml(res, 200, renderNavPage({ settings, bookmarks }));
+      const publicHost = String(req.headers.host || '').split(':')[0];
+      bytesSent = sendHtml(res, 200, renderNavPage({ settings, bookmarks, publicHost }));
       return finishLog();
     }
 

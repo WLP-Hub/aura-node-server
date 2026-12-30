@@ -1,8 +1,7 @@
 // AURA NODE Server — 轻量 Service Worker（PWA 离线缓存 + 桌面安装支持）
-const CACHE_NAME = 'aura-node-v2';
+const CACHE_NAME = 'aura-node-v3';
 const PRECACHE_URLS = [
   '/',
-  '/css/app.css',
   '/logo-mark.svg',
   '/favicon.svg',
   '/manifest.webmanifest',

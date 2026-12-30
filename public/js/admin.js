@@ -80,7 +80,7 @@
     root.innerHTML = `
       <div style="max-width:400px;margin:28px auto;padding:8px;">
         <div style="text-align:center;margin-bottom:20px;">
-          <img src="/logo-mark.svg" alt="AURA NODE" style="width:48px;height:48px;" />
+          <img src="/logo-mark.svg" alt="AURA NODE" class="brand-logo-fx hero-logo-fx" style="width:48px;height:48px;" />
           <h2 style="margin:10px 0 4px;">AURA NODE 管理后台</h2>
           <p class="muted small" style="margin:0;">登录后管理博客、统计大屏、日志与 AI 运维副驾驶</p>
         </div>
@@ -150,7 +150,7 @@
     root.innerHTML = `
       <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;margin-bottom:16px;padding-bottom:12px;border-bottom:1px solid var(--border, rgba(148,163,184,.25));">
         <div style="display:flex;align-items:center;gap:10px;">
-          <img src="/logo-mark.svg" alt="logo" style="width:28px;height:28px;" />
+          <img src="/logo-mark.svg" alt="logo" class="brand-logo-fx" style="width:28px;height:28px;" />
           <strong>AURA NODE 控制台</strong>
           <span class="badge small">👤 ${esc(state.user?.username || 'admin')}</span>
         </div>
@@ -289,8 +289,8 @@
         <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;font-size:13px;">
           <a class="btn small" href="/metrics" target="_blank">🟢 Prometheus /metrics</a>
           <a class="btn small" href="/api/zabbix" target="_blank">🟢 Zabbix /api/zabbix</a>
-          <span class="badge small">${mon?.prometheus?.up ? '🟢 Prometheus :9090 在线' : '⚪ Prometheus :9090 未启动'}</span>
-          <span class="badge small">${mon?.grafana?.up ? '🟢 Grafana :3001 在线' : '⚪ Grafana :3001 未启动'}</span>
+          <a class="btn small" href="http://${esc(location.hostname)}:9090" target="_blank">${mon?.prometheus?.up ? '🟢' : '⚪'} Prometheus (${esc(location.hostname)}:9090)</a>
+          <a class="btn small" href="http://${esc(location.hostname)}:3001" target="_blank">${mon?.grafana?.up ? '🟢' : '⚪'} Grafana (${esc(location.hostname)}:3001)</a>
           <span class="muted small">启动命令：<code>./ops.sh mon-up</code></span>
         </div>
       </div>
