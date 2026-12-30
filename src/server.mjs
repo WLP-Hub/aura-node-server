@@ -2,6 +2,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { execFile } from 'node:child_process';
 import { CONFIG, ensureDirectories, localDateKey, localISO } from './config.mjs';
 import {
   createBackupSnapshot,
@@ -1002,19 +1003,20 @@ async function handleRequest(req, res) {
         return finishLog();
       }
 
-      // 监控栈实时存活探测（Prometheus / Grafana / Zabbix）
+      // 监控栈实时存活探测与启停控制（Prometheus / Grafana / Zabbix）
       if (method === 'GET' && pathname === '/api/admin/monitoring/probe') {
-        const probe = async (url) => {
+        const probeHost = (process.env.MONITOR_HOST || 'host.docker.internal').trim();
+        const probe = async (host, port, p) => {
           try {
-            const r = await fetch(url, { signal: AbortSignal.timeout(1200) });
+            const r = await fetch(`http://${host}:${port}${p}`, { signal: AbortSignal.timeout(1200) });
             return { up: r.ok || r.status < 500, status: r.status };
           } catch {
             return { up: false, status: 0 };
           }
         };
         const [prom, graf] = await Promise.all([
-          probe('http://127.0.0.1:9090/-/healthy'),
-          probe('http://127.0.0.1:3001/api/health'),
+          probe(probeHost, 9090, '/-/healthy').then((r) => (r.up ? r : probe('127.0.0.1', 9090, '/-/healthy'))),
+          probe(probeHost, 3001, '/api/health').then((r) => (r.up ? r : probe('127.0.0.1', 3001, '/api/health'))),
         ]);
         bytesSent = sendJson(res, 200, {
           prometheus: { ...prom, port: 9090 },
@@ -1022,6 +1024,33 @@ async function handleRequest(req, res) {
           zabbix: { up: true, path: '/api/zabbix' },
           metricsPath: '/metrics',
         });
+        return finishLog();
+      }
+      if (method === 'POST' && (pathname === '/api/admin/monitoring/start' || pathname === '/api/admin/monitoring/stop')) {
+        const isStart = pathname.endsWith('/start');
+        const composeFile = path.join(CONFIG.dirs.root, 'monitoring', 'docker-compose.monitoring.yml');
+        if (!fs.existsSync(composeFile)) {
+          bytesSent = sendJson(res, 400, { ok: false, error: '未找到 monitoring/docker-compose.monitoring.yml' });
+          return finishLog();
+        }
+        const args = ['compose', '-f', composeFile, ...(isStart ? ['up', '-d'] : ['down'])];
+        const execResult = await new Promise((resolve) => {
+          execFile('docker', args, { timeout: 60_000 }, (err, stdout, stderr) => {
+            if (err) resolve({ ok: false, err: err.message, stderr: String(stderr || '') });
+            else resolve({ ok: true, stdout: String(stdout || '') });
+          });
+        });
+        if (!execResult.ok) {
+          bytesSent = sendJson(res, 200, {
+            ok: false,
+            requiresHost: true,
+            command: isStart ? 'cd /opt/aura-node-server && ./ops.sh mon-up' : 'cd /opt/aura-node-server && ./ops.sh mon-down',
+            message: '当前服务运行在隔离容器内（未挂载宿主机 Docker CLI），请在服务器终端执行下方命令：',
+          });
+          return finishLog();
+        }
+        recordAuditLog({ operator: user.username, module: 'monitoring', action: isStart ? 'stack_up' : 'stack_down', ip });
+        bytesSent = sendJson(res, 200, { ok: true, message: isStart ? 'Prometheus + Grafana 监控栈启动成功！' : '监控栈已停止' });
         return finishLog();
       }
 

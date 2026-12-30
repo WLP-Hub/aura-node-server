@@ -285,14 +285,33 @@
         </div>
       </div>
       <div class="card" style="padding:14px;margin-top:14px;">
-        <h3 style="margin:0 0 10px;">📡 监控平台快捷入口</h3>
-        <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;font-size:13px;">
-          <a class="btn small" href="/metrics" target="_blank">🟢 Prometheus /metrics</a>
-          <a class="btn small" href="/api/zabbix" target="_blank">🟢 Zabbix /api/zabbix</a>
-          <a class="btn small" href="http://${esc(location.hostname)}:9090" target="_blank">${mon?.prometheus?.up ? '🟢' : '⚪'} Prometheus (${esc(location.hostname)}:9090)</a>
-          <a class="btn small" href="http://${esc(location.hostname)}:3001" target="_blank">${mon?.grafana?.up ? '🟢' : '⚪'} Grafana (${esc(location.hostname)}:3001)</a>
-          <span class="muted small">启动命令：<code>./ops.sh mon-up</code></span>
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+          <h3 style="margin:0;">📡 监控运维中心（Prometheus / Grafana / Zabbix）</h3>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-primary small" id="btn-mon-up">🚀 启动监控栈</button>
+            <button type="button" class="btn small" id="btn-mon-down">⏹ 停止监控栈</button>
+            <button type="button" class="btn small" id="btn-mon-refresh">刷新状态</button>
+          </div>
         </div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;font-size:13px;">
+          <a class="card card-hover" style="padding:12px;text-decoration:none;color:inherit;" href="/metrics" target="_blank">
+            <strong>🟢 Prometheus 指标</strong>
+            <div class="muted small" style="margin-top:4px;">/metrics · OpenMetrics 实时暴露</div>
+          </a>
+          <a class="card card-hover" style="padding:12px;text-decoration:none;color:inherit;" href="/api/zabbix" target="_blank">
+            <strong>🟢 Zabbix JSON 指标</strong>
+            <div class="muted small" style="margin-top:4px;">/api/zabbix · HTTP Agent 采集</div>
+          </a>
+          <a class="card card-hover" style="padding:12px;text-decoration:none;color:inherit;" href="http://${esc(location.hostname)}:9090" target="_blank">
+            <strong>${mon?.prometheus?.up ? '🟢' : '⚪'} Prometheus UI ↗</strong>
+            <div class="muted small" style="margin-top:4px;">${esc(location.hostname)}:9090 · ${mon?.prometheus?.up ? '运行中' : '未启动'}</div>
+          </a>
+          <a class="card card-hover" style="padding:12px;text-decoration:none;color:inherit;" href="http://${esc(location.hostname)}:3001" target="_blank">
+            <strong>${mon?.grafana?.up ? '🟢' : '⚪'} Grafana 看板 ↗</strong>
+            <div class="muted small" style="margin-top:4px;">${esc(location.hostname)}:3001 · ${mon?.grafana?.up ? '运行中' : '未启动'}</div>
+          </a>
+        </div>
+        <div id="mon-action-msg" class="small muted" style="margin-top:8px;"></div>
       </div>
       <div class="card" style="padding:14px;margin-top:14px;">
         <h3 style="margin:0 0 10px;">最近操作审计</h3>
@@ -305,6 +324,34 @@
           </table>
         </div>
       </div>`;
+    const msgBox = document.getElementById('mon-action-msg');
+    const bindMon = (id, url) => {
+      const btn = document.getElementById(id);
+      if (!btn) return;
+      btn.onclick = async () => {
+        btn.disabled = true;
+        msgBox.textContent = '正在执行…';
+        try {
+          const r = await api(url, { method: 'POST' });
+          if (r.ok) {
+            toast(r.message, 'ok');
+            switchTab('overview');
+          } else {
+            msgBox.innerHTML = `${esc(r.message || r.error)} <code class="mono">${esc(r.command || '')}</code> ${r.command ? `<button type="button" class="btn small" id="btn-copy-moncmd">复制命令</button>` : ''}`;
+            const cb = document.getElementById('btn-copy-moncmd');
+            if (cb) cb.onclick = () => navigator.clipboard.writeText(r.command).then(() => toast('已复制启动命令', 'ok'));
+          }
+        } catch (err) {
+          msgBox.textContent = `执行失败：${err.message}`;
+        } finally {
+          btn.disabled = false;
+        }
+      };
+    };
+    bindMon('btn-mon-up', '/api/admin/monitoring/start');
+    bindMon('btn-mon-down', '/api/admin/monitoring/stop');
+    const refBtn = document.getElementById('btn-mon-refresh');
+    if (refBtn) refBtn.onclick = () => switchTab('overview');
   }
 
   async function renderStats(el) {

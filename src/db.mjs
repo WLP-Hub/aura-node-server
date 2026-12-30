@@ -395,14 +395,10 @@ export function initDB() {
   if (bmCount === 0) {
     const now = localISO();
     const insBm = db.prepare('INSERT INTO bookmarks (group_name, title, url, description, sort_order, created_at) VALUES (?, ?, ?, ?, ?, ?)');
-    insBm.run('监控运维', 'Prometheus 指标', '/metrics', '本站点实时 OpenMetrics 暴露端点', 1, now);
-    insBm.run('监控运维', 'Zabbix JSON 指标', '/api/zabbix', '供 Zabbix HTTP Agent 采集', 2, now);
-    insBm.run('监控运维', 'Grafana 看板', 'http://127.0.0.1:3001', '需先运行 ./ops.sh mon-up 启动监控栈', 3, now);
-    insBm.run('监控运维', 'Prometheus UI', 'http://127.0.0.1:9090', 'PromQL 查询与目标状态', 4, now);
-    insBm.run('代码与文档', 'GitHub 仓库', 'https://github.com/WLP-Hub/aura-node-server', 'AURA NODE Server 源码与 Releases', 5, now);
-    insBm.run('代码与文档', 'SRE 工具箱', '/tools/', '20 合 1 纯本地运维脚本与计算工具', 6, now);
-    insBm.run('代码与文档', 'Docker Docs', 'https://docs.docker.com/', 'Docker 官方参考文档', 7, now);
-    insBm.run('代码与文档', 'Kubernetes Docs', 'https://kubernetes.io/docs/', 'K8s 官方参考文档', 8, now);
+    insBm.run('代码与文档', 'GitHub 仓库', 'https://github.com/WLP-Hub/aura-node-server', 'AURA NODE Server 源码与 Releases', 1, now);
+    insBm.run('代码与文档', 'SRE 工具箱', '/tools/', '纯本地运维脚本与计算工具', 2, now);
+    insBm.run('代码与文档', 'Docker Docs', 'https://docs.docker.com/', 'Docker 官方参考文档', 3, now);
+    insBm.run('代码与文档', 'Kubernetes Docs', 'https://kubernetes.io/docs/', 'K8s 官方参考文档', 4, now);
   }
 
   dbInstance = db;
