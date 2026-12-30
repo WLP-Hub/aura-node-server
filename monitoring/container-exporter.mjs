@@ -232,6 +232,108 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    // 容器详情 Inspect（敏感环境变量自动脱敏）
+    const insMatch = url.match(/^\/api\/containers\/([a-zA-Z0-9._-]+)\/inspect$/);
+    if (method === 'GET' && insMatch) {
+      if (!checkAuth(req)) {
+        res.writeHead(401, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: 'unauthorized' }));
+        return;
+      }
+      const dRes = await dockerRequest(`/containers/${encodeURIComponent(insMatch[1])}/json`, 'GET');
+      if (dRes.status >= 400) {
+        res.writeHead(dRes.status, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: dRes.data?.message || 'inspect failed' }));
+        return;
+      }
+      const d = dRes.data || {};
+      const maskedEnv = (d.Config?.Env || []).map((line) => {
+        const idx = line.indexOf('=');
+        if (idx <= 0) return line;
+        const k = line.slice(0, idx);
+        if (/(KEY|PASS|SECRET|TOKEN|PWD)/i.test(k)) return `${k}=***`;
+        return line;
+      });
+      const summary = {
+        id: (d.Id || '').slice(0, 12),
+        name: (d.Name || '').replace(/^\//, ''),
+        image: d.Config?.Image,
+        created: d.Created,
+        state: d.State?.Status,
+        startedAt: d.State?.StartedAt,
+        health: d.State?.Health?.Status || '-',
+        restartPolicy: d.HostConfig?.RestartPolicy?.Name || '-',
+        networks: Object.fromEntries(Object.entries(d.NetworkSettings?.Networks || {}).map(([k, v]) => [k, v?.IPAddress || ''])),
+        mounts: (d.Mounts || []).map((m) => `${m.Source} -> ${m.Destination} (${m.RW ? 'rw' : 'ro'})`),
+        env: maskedEnv,
+      };
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ ok: true, inspect: summary }));
+      return;
+    }
+
+    // 安全删除已停止的非主容器
+    const delMatch = url.match(/^\/api\/containers\/([a-zA-Z0-9._-]+)$/);
+    if (method === 'DELETE' && delMatch) {
+      if (!checkAuth(req)) {
+        res.writeHead(401, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: 'unauthorized' }));
+        return;
+      }
+      const cid = delMatch[1];
+      const info = await dockerRequest(`/containers/${encodeURIComponent(cid)}/json`, 'GET');
+      const name = String(info.data?.Name || '').replace(/^\//, '');
+      if (name === 'aura-node-server' || cid === 'aura-node-server') {
+        res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: false, error: '禁止删除主站点容器 aura-node-server' }));
+        return;
+      }
+      if (info.data?.State?.Running) {
+        res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: false, error: '仅允许删除已停止的容器，请先停止容器' }));
+        return;
+      }
+      const dRes = await dockerRequest(`/containers/${encodeURIComponent(cid)}`, 'DELETE');
+      const ok = dRes.status >= 200 && dRes.status < 300;
+      res.writeHead(ok ? 200 : 400, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ ok, message: ok ? `已删除容器 ${name || cid}` : (dRes.data?.message || '删除失败') }));
+      return;
+    }
+
+    // 镜像列表与安全清理悬空镜像
+    if (method === 'GET' && url === '/api/images') {
+      if (!checkAuth(req)) {
+        res.writeHead(401, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: 'unauthorized' }));
+        return;
+      }
+      const dRes = await dockerRequest('/images/json', 'GET');
+      const images = (Array.isArray(dRes.data) ? dRes.data : []).map((im) => ({
+        id: (im.Id || '').replace('sha256:', '').slice(0, 12),
+        tags: im.RepoTags || ['<none>:<none>'],
+        size: im.Size || 0,
+        created: im.Created ? new Date(im.Created * 1000).toISOString() : '',
+      }));
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ ok: true, images }));
+      return;
+    }
+    if (method === 'POST' && url === '/api/images/prune') {
+      if (!checkAuth(req)) {
+        res.writeHead(401, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: 'unauthorized' }));
+        return;
+      }
+      const dRes = await dockerRequest('/images/prune', 'POST');
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({
+        ok: true,
+        deletedCount: (dRes.data?.ImagesDeleted || []).length,
+        spaceReclaimed: dRes.data?.SpaceReclaimed || 0,
+      }));
+      return;
+    }
+
     const items = await collectContainers();
     if (url === '/metrics') {
       res.writeHead(200, { 'Content-Type': 'text/plain; version=0.0.4; charset=utf-8' });

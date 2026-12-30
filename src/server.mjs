@@ -1155,6 +1155,66 @@ async function handleRequest(req, res) {
         }
         return finishLog();
       }
+      const cInsMatch = pathname.match(/^\/api\/admin\/containers\/([a-zA-Z0-9._-]+)\/inspect$/);
+      if (method === 'GET' && cInsMatch) {
+        try {
+          const r = await fetch(`${containerBase()}/api/containers/${encodeURIComponent(cInsMatch[1])}/inspect`, {
+            headers: { Authorization: `Bearer ${containerToken()}` },
+            signal: AbortSignal.timeout(8000),
+          });
+          bytesSent = sendJson(res, r.ok ? 200 : r.status, await r.json());
+        } catch (err) {
+          bytesSent = sendJson(res, 502, { error: '获取容器详情失败：' + err.message });
+        }
+        return finishLog();
+      }
+      const cDelMatch = pathname.match(/^\/api\/admin\/containers\/([a-zA-Z0-9._-]+)$/);
+      if (method === 'DELETE' && cDelMatch) {
+        const body = await readJsonBody(req);
+        if (body.confirmed !== true) return sendJson(res, 400, { error: '删除容器需要二次确认' });
+        try {
+          const r = await fetch(`${containerBase()}/api/containers/${encodeURIComponent(cDelMatch[1])}`, {
+            method: 'DELETE',
+            headers: { Authorization: `Bearer ${containerToken()}` },
+            signal: AbortSignal.timeout(10000),
+          });
+          const data = await r.json();
+          recordAuditLog({ operator: user.username, module: 'containers', action: 'delete', status: r.ok ? 'success' : 'failed', detail: { cid: cDelMatch[1], message: data.message }, ip });
+          bytesSent = sendJson(res, r.ok ? 200 : r.status, data);
+        } catch (err) {
+          bytesSent = sendJson(res, 502, { error: '删除容器失败：' + err.message });
+        }
+        return finishLog();
+      }
+      if (method === 'GET' && pathname === '/api/admin/images') {
+        try {
+          const r = await fetch(`${containerBase()}/api/images`, {
+            headers: { Authorization: `Bearer ${containerToken()}` },
+            signal: AbortSignal.timeout(8000),
+          });
+          bytesSent = sendJson(res, r.ok ? 200 : r.status, await r.json());
+        } catch (err) {
+          bytesSent = sendJson(res, 502, { error: '获取镜像列表失败：' + err.message });
+        }
+        return finishLog();
+      }
+      if (method === 'POST' && pathname === '/api/admin/images/prune') {
+        const body = await readJsonBody(req);
+        if (body.confirmed !== true) return sendJson(res, 400, { error: '清理悬空镜像需要二次确认' });
+        try {
+          const r = await fetch(`${containerBase()}/api/images/prune`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${containerToken()}` },
+            signal: AbortSignal.timeout(20000),
+          });
+          const data = await r.json();
+          recordAuditLog({ operator: user.username, module: 'images', action: 'prune', detail: data, ip });
+          bytesSent = sendJson(res, r.ok ? 200 : r.status, data);
+        } catch (err) {
+          bytesSent = sendJson(res, 502, { error: '清理镜像失败：' + err.message });
+        }
+        return finishLog();
+      }
       const cActMatch = pathname.match(/^\/api\/admin\/containers\/([a-zA-Z0-9._-]+)\/(start|stop|restart)$/);
       if (method === 'POST' && cActMatch) {
         const body = await readJsonBody(req);

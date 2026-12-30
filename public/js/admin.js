@@ -416,27 +416,44 @@
   }
 
   async function renderContainers(el) {
-    const data = await api('/api/admin/containers');
+    const [data, imgData] = await Promise.all([
+      api('/api/admin/containers'),
+      api('/api/admin/images').catch(() => ({ images: [] })),
+    ]);
     const list = data.containers || [];
+    const images = imgData.images || [];
     const running = list.filter((c) => c.state === 'running').length;
     el.innerHTML = `
-      <div class="card" style="padding:14px;">
-        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
+      <div class="card" style="padding:14px;margin-bottom:14px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
           <div>
             <h3 style="margin:0;">🐳 Docker 容器管理</h3>
-            <div class="muted small">运行中 <strong>${running}</strong> / 总计 <strong>${list.length}</strong> · 每次操作均记录操作审计日志</div>
+            <div class="muted small">运行中 <strong>${running}</strong> / 总计 <strong>${list.length}</strong> · 每次操作均记录审计日志</div>
           </div>
-          <div style="display:flex;gap:8px;">
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
             <a class="btn small" href="http://${esc(location.hostname)}:8081/" target="_blank">打开监控大屏 ↗</a>
             <button type="button" class="btn btn-primary small" id="btn-ct-refresh">刷新列表</button>
           </div>
         </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px;">
+          <input id="ct-search" placeholder="搜索容器名或镜像…" style="width:200px;" />
+          <select id="ct-filter" style="width:120px;">
+            <option value="all">全部状态</option>
+            <option value="running">运行中</option>
+            <option value="exited">已停止</option>
+          </select>
+          <span class="muted small" style="margin-left:auto;">批量操作：</span>
+          <button type="button" class="btn small" data-ct-batch="start">批量启动</button>
+          <button type="button" class="btn small" data-ct-batch="restart">批量重启</button>
+          <button type="button" class="btn small" data-ct-batch="stop" style="color:#ef4444;">批量停止</button>
+        </div>
         <div style="overflow-x:auto;">
           <table style="width:100%;border-collapse:collapse;font-size:13px;">
-            <thead><tr style="text-align:left;border-bottom:1px solid rgba(148,163,184,.25);"><th>容器名 / ID</th><th>状态</th><th>CPU %</th><th>内存</th><th>网络 RX/TX</th><th>端口</th><th>操作</th></tr></thead>
-            <tbody>
+            <thead><tr style="text-align:left;border-bottom:1px solid rgba(148,163,184,.25);"><th><input type="checkbox" id="ct-sel-all" /></th><th>容器名 / ID</th><th>状态</th><th>CPU %</th><th>内存</th><th>网络 RX/TX</th><th>操作</th></tr></thead>
+            <tbody id="ct-tbody">
               ${list.map((c) => `
-                <tr style="border-bottom:1px solid rgba(148,163,184,.12);">
+                <tr data-ct-row="${esc((c.name + ' ' + c.image).toLowerCase())}" data-ct-state="${esc(c.state)}" style="border-bottom:1px solid rgba(148,163,184,.12);">
+                  <td style="padding:8px 4px;"><input type="checkbox" class="ct-chk" value="${esc(c.name)}" /></td>
                   <td style="padding:8px 4px;">
                     <strong>${esc(c.name)}</strong>
                     <div class="muted mono" style="font-size:11px;">${esc(c.id)} · ${esc(c.image)}</div>
@@ -445,19 +462,67 @@
                   <td>${Number(c.cpuPct || 0).toFixed(2)}%</td>
                   <td style="white-space:nowrap;">${fmtBytes(c.memBytes || 0)}</td>
                   <td class="small muted" style="white-space:nowrap;">${fmtBytes(c.rxBytes || 0)} / ${fmtBytes(c.txBytes || 0)}</td>
-                  <td class="small mono">${esc((c.ports || []).join(', ') || '-')}</td>
                   <td style="white-space:nowrap;">
                     ${c.state === 'running'
                       ? `<button class="btn small" data-ct-act="restart" data-ct-id="${esc(c.name)}">重启</button> <button class="btn small" data-ct-act="stop" data-ct-id="${esc(c.name)}" style="color:#ef4444;">停止</button>`
-                      : `<button class="btn btn-primary small" data-ct-act="start" data-ct-id="${esc(c.name)}">启动</button>`}
+                      : `<button class="btn btn-primary small" data-ct-act="start" data-ct-id="${esc(c.name)}">启动</button> ${c.name !== 'aura-node-server' ? `<button class="btn small" data-ct-del="${esc(c.name)}" style="color:#ef4444;">删</button>` : ''}`}
+                    <button class="btn small" data-ct-ins="${esc(c.name)}">详情</button>
                     <button class="btn small" data-ct-logs="${esc(c.name)}">日志</button>
                   </td>
                 </tr>`).join('') || '<tr><td colspan="7" class="muted" style="padding:12px;">暂无容器</td></tr>'}
             </tbody>
           </table>
         </div>
+      </div>
+      <div class="card" style="padding:14px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+          <h3 style="margin:0;">💿 镜像管理（共 ${images.length} 个）</h3>
+          <button type="button" class="btn small" id="btn-img-prune" style="color:#f59e0b;">清理悬空镜像</button>
+        </div>
+        <div style="overflow-x:auto;max-height:260px;">
+          <table style="width:100%;border-collapse:collapse;font-size:12px;">
+            <thead><tr style="text-align:left;border-bottom:1px solid rgba(148,163,184,.25);"><th>镜像 ID</th><th>标签 (RepoTags)</th><th>体积</th><th>创建时间</th></tr></thead>
+            <tbody>
+              ${images.map((im) => `<tr style="border-bottom:1px solid rgba(148,163,184,.1);"><td class="mono muted" style="padding:5px 4px;">${esc(im.id)}</td><td>${esc((im.tags || []).join(', '))}</td><td>${fmtBytes(im.size || 0)}</td><td class="muted">${esc(String(im.created || '').slice(0, 10))}</td></tr>`).join('') || '<tr><td colspan="4" class="muted" style="padding:8px;">暂无镜像信息</td></tr>'}
+            </tbody>
+          </table>
+        </div>
       </div>`;
+
     document.getElementById('btn-ct-refresh').onclick = () => switchTab('containers');
+
+    // 搜索与状态筛选
+    const applyFilter = () => {
+      const q = document.getElementById('ct-search').value.trim().toLowerCase();
+      const st = document.getElementById('ct-filter').value;
+      document.querySelectorAll('#ct-tbody tr[data-ct-row]').forEach((tr) => {
+        const matchQ = !q || tr.dataset.ctRow.includes(q);
+        const matchS = st === 'all' || (st === 'running' ? tr.dataset.ctState === 'running' : tr.dataset.ctState !== 'running');
+        tr.style.display = matchQ && matchS ? '' : 'none';
+      });
+    };
+    document.getElementById('ct-search').oninput = applyFilter;
+    document.getElementById('ct-filter').onchange = applyFilter;
+    document.getElementById('ct-sel-all').onchange = (e) => {
+      document.querySelectorAll('.ct-chk').forEach((ch) => { ch.checked = e.target.checked; });
+    };
+
+    // 批量操作
+    el.querySelectorAll('[data-ct-batch]').forEach((b) => {
+      b.onclick = async () => {
+        const act = b.dataset.ctBatch;
+        const ids = Array.from(document.querySelectorAll('.ct-chk:checked')).map((x) => x.value);
+        if (!ids.length) return toast('请先勾选要操作的容器', 'err');
+        if (!confirm(`确认批量${act === 'start' ? '启动' : act === 'stop' ? '停止' : '重启'}以下容器？\n${ids.join(', ')}`)) return;
+        for (const cid of ids) {
+          await api(`/api/admin/containers/${encodeURIComponent(cid)}/${act}`, { method: 'POST', body: JSON.stringify({ confirmed: true }) }).catch(() => {});
+        }
+        toast(`批量操作完成（${ids.length} 个容器）`, 'ok');
+        setTimeout(() => switchTab('containers'), 600);
+      };
+    });
+
+    // 单个容器启停重启
     el.querySelectorAll('[data-ct-act]').forEach((b) => {
       b.onclick = async () => {
         const cid = b.dataset.ctId;
@@ -466,42 +531,124 @@
         const warn = cid === 'aura-node-server' && act !== 'start' ? '\n⚠️ 注意：这是本站点主容器，停止/重启期间后台会短暂断开！' : '';
         if (!confirm(`确认${actZh}容器「${cid}」？${warn}`)) return;
         try {
-          const r = await api(`/api/admin/containers/${encodeURIComponent(cid)}/${act}`, {
-            method: 'POST',
-            body: JSON.stringify({ confirmed: true }),
-          });
+          const r = await api(`/api/admin/containers/${encodeURIComponent(cid)}/${act}`, { method: 'POST', body: JSON.stringify({ confirmed: true }) });
           toast(r.message || `已${actZh}`, 'ok');
           setTimeout(() => switchTab('containers'), 600);
-        } catch (err) {
-          toast(err.message, 'err');
-        }
+        } catch (err) { toast(err.message, 'err'); }
       };
     });
+
+    // 删除已停止容器
+    el.querySelectorAll('[data-ct-del]').forEach((b) => {
+      b.onclick = async () => {
+        const cid = b.dataset.ctDel;
+        if (!confirm(`确认永久删除已停止容器「${cid}」？`)) return;
+        try {
+          const r = await api(`/api/admin/containers/${encodeURIComponent(cid)}`, { method: 'DELETE', body: JSON.stringify({ confirmed: true }) });
+          toast(r.message || '已删除', 'ok');
+          switchTab('containers');
+        } catch (err) { toast(err.message, 'err'); }
+      };
+    });
+
+    // 镜像清理
+    document.getElementById('btn-img-prune').onclick = async () => {
+      if (!confirm('确认清理所有无标签的悬空镜像以释放磁盘？')) return;
+      try {
+        const r = await api('/api/admin/images/prune', { method: 'POST', body: JSON.stringify({ confirmed: true }) });
+        toast(`已清理 ${r.deletedCount} 个悬空镜像，释放 ${fmtBytes(r.spaceReclaimed)}`, 'ok');
+        switchTab('containers');
+      } catch (err) { toast(err.message, 'err'); }
+    };
+
+    // 容器详情 Inspect（已脱敏）
+    el.querySelectorAll('[data-ct-ins]').forEach((b) => {
+      b.onclick = async () => {
+        const cid = b.dataset.ctIns;
+        const res = await api(`/api/admin/containers/${encodeURIComponent(cid)}/inspect`);
+        const jsonText = JSON.stringify(res.inspect, null, 2);
+        const old = document.getElementById('ct-ins-modal');
+        if (old) old.remove();
+        const modal = document.createElement('div');
+        modal.id = 'ct-ins-modal';
+        modal.className = 'search-modal';
+        modal.innerHTML = `
+          <div class="search-dialog card" style="max-width:780px;text-align:left;">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px;">
+              <strong class="small">🔎 容器详情 (敏感变量已脱敏) · <span class="mono">${esc(cid)}</span></strong>
+              <div style="display:flex;gap:6px;">
+                <button type="button" class="btn small" id="ci-copy">复制 JSON</button>
+                <button type="button" class="btn small btn-primary" id="ci-close">关闭</button>
+              </div>
+            </div>
+            <div class="code-viewer"><pre style="max-height:60vh;white-space:pre-wrap;">${esc(jsonText)}</pre></div>
+          </div>`;
+        document.body.appendChild(modal);
+        const close = () => modal.remove();
+        modal.addEventListener('click', (e) => { if (e.target === modal) close(); });
+        document.getElementById('ci-close').onclick = close;
+        document.getElementById('ci-copy').onclick = () => window.auraCopy(jsonText, '已复制 Inspect JSON ✓');
+      };
+    });
+
+    // 增强日志弹窗（行数切换 + 自动刷新 + 关键字过滤 + 下载 .log）
     el.querySelectorAll('[data-ct-logs]').forEach((b) => {
       b.onclick = async () => {
         const cid = b.dataset.ctLogs;
-        const res = await api(`/api/admin/containers/${encodeURIComponent(cid)}/logs?tail=150`);
         const old = document.getElementById('ct-log-modal');
         if (old) old.remove();
         const modal = document.createElement('div');
         modal.id = 'ct-log-modal';
         modal.className = 'search-modal';
         modal.innerHTML = `
-          <div class="search-dialog card" style="max-width:860px;text-align:left;">
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px;">
-              <strong class="small">📜 容器日志 · <span class="mono">${esc(cid)}</span>（最近 150 行）</strong>
-              <div style="display:flex;gap:6px;">
-                <button type="button" class="btn small" id="cl-copy">复制日志</button>
+          <div class="search-dialog card" style="max-width:920px;text-align:left;">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px;flex-wrap:wrap;">
+              <strong class="small">📜 容器日志 · <span class="mono">${esc(cid)}</span></strong>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+                <input id="cl-q" placeholder="关键字过滤…" style="width:130px;" />
+                <select id="cl-tail" style="width:90px;"><option value="100">100 行</option><option value="300">300 行</option><option value="500">500 行</option></select>
+                <label class="small muted"><input type="checkbox" id="cl-auto" /> 3s刷新</label>
+                <button type="button" class="btn small" id="cl-dl">下载</button>
+                <button type="button" class="btn small" id="cl-copy">复制</button>
                 <button type="button" class="btn small btn-primary" id="cl-close">关闭</button>
               </div>
             </div>
-            <div class="code-viewer"><pre style="max-height:60vh;white-space:pre-wrap;">${esc(res.logs || '暂无日志输出')}</pre></div>
+            <div class="code-viewer"><pre id="cl-pre" style="max-height:60vh;white-space:pre-wrap;">加载中…</pre></div>
           </div>`;
         document.body.appendChild(modal);
-        const close = () => modal.remove();
+        let rawLogs = '';
+        let timer = null;
+        const pre = document.getElementById('cl-pre');
+        const render = () => {
+          const q = document.getElementById('cl-q').value.trim().toLowerCase();
+          const lines = rawLogs.split('\n');
+          const shown = q ? lines.filter((l) => l.toLowerCase().includes(q)) : lines;
+          pre.textContent = shown.join('\n') || '无匹配日志';
+        };
+        const fetchLogs = async () => {
+          const tail = document.getElementById('cl-tail').value;
+          const r = await api(`/api/admin/containers/${encodeURIComponent(cid)}/logs?tail=${tail}`);
+          rawLogs = r.logs || '';
+          render();
+        };
+        const close = () => { if (timer) clearInterval(timer); modal.remove(); };
         modal.addEventListener('click', (e) => { if (e.target === modal) close(); });
         document.getElementById('cl-close').onclick = close;
-        document.getElementById('cl-copy').onclick = () => window.auraCopy(res.logs || '', '已复制容器日志 ✓');
+        document.getElementById('cl-q').oninput = render;
+        document.getElementById('cl-tail').onchange = fetchLogs;
+        document.getElementById('cl-auto').onchange = (e) => {
+          if (timer) { clearInterval(timer); timer = null; }
+          if (e.target.checked) timer = setInterval(fetchLogs, 3000);
+        };
+        document.getElementById('cl-copy').onclick = () => window.auraCopy(rawLogs, '已复制容器日志 ✓');
+        document.getElementById('cl-dl').onclick = () => {
+          const blob = new Blob([rawLogs], { type: 'text/plain;charset=utf-8' });
+          const u = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = u; a.download = `${cid}.log`; a.click();
+          setTimeout(() => URL.revokeObjectURL(u), 1000);
+        };
+        fetchLogs();
       };
     });
   }
